@@ -17,6 +17,8 @@ class Agent:
         self.unacked = {}  # seq → (packet, send_time)
         self.seq_num = 0
 
+        self.env = None
+
 
 
     def move(self, x,y):
@@ -24,17 +26,23 @@ class Agent:
         self.y = y
 
     def link(self, agent):
-        #TODO Update code to use the comm layer class to link agents, then return the time to send packets as distance * comm_rate
-
-        dist = np.sqrt((self.x - agent.x)**2 + (self.y - agent.y)**2)
-        return dist <= self.comm_range
+        return self.comm_layer.can_transmit(self, agent)
         
     
 
     def send_packet(self, dst, current_time):
+        print(f"{self.name}: Send packet function")
         pkt = Packet(self, dst, self.seq_num, current_time)
         self.unacked[self.seq_num] = (pkt, current_time)
-        self.send_queue.append(pkt)
+        
+
+        next_hop = self.get_next_hop(dst)
+        if next_hop:
+            print(f"{self.name} → {next_hop.name}")
+            self.send_queue.append((pkt, next_hop))
+        else:
+            print(f"{self.name} has no route!")
+
         self.seq_num += 1
 
 
@@ -43,50 +51,87 @@ class Agent:
         new_packets = []
 
         for pkt in self.recv_queue:
+            pkt.info()
+
             if pkt.dst == self:
                 if not pkt.is_ack:
-                    # Send ACK
+                    print(f"{self.name} received DATA → sending ACK")
+
                     ack = Packet(self, pkt.src, pkt.seq, current_time)
                     ack.is_ack = True
-                    self.send_queue.append(ack)
+
+                    next_hop = self.get_next_hop(pkt.src)
+                    if next_hop:
+                        print(f"{self.name} ACK → {next_hop.name}")
+                        self.send_queue.append((ack, next_hop))
+
                 else:
-                    # ACK received → remove from unacked
                     if pkt.seq in self.unacked:
                         rtt = current_time - self.unacked[pkt.seq][1]
-                        print(f"{self.name} RTT for seq {pkt.seq}: {rtt}")
+                        print(f"{self.name} received ACK | RTT = {rtt}")
                         del self.unacked[pkt.seq]
+
             else:
-                # Forward packet (basic routing)
-                new_packets.append(pkt)
                 pkt.hops += 1
+                next_hop = self.get_next_hop(pkt.dst)
+
+                if next_hop:
+                    print(f"{self.name} forwarding → {next_hop.name}")
+                    new_packets.append((pkt, next_hop))
+                else:
+                    print(f"{self.name} cannot forward packet")
 
         self.recv_queue = []
         self.send_queue.extend(new_packets)
 
 
-    def check_timeouts(self, current_time, timeout=5):
+    def check_timeouts(self, current_time, timeout=10):
         for seq in list(self.unacked.keys()):
             pkt, send_time = self.unacked[seq]
+
             if current_time - send_time > timeout:
-                print(f"{self.name} retransmitting seq {seq}")
-                self.send_queue.append(pkt)
-                self.unacked[seq] = (pkt, current_time)
+                print(f"{self.name} timeout → retransmitting seq {seq}")
+
+                next_hop = self.get_next_hop(pkt.dst)
+                if next_hop:
+                    self.send_queue.append((pkt, next_hop))
+                    self.unacked[seq] = (pkt, current_time)
+
+    def get_next_hop(self, dst):
+        best_agent = None
+        best_dist = float('inf')
+
+        for agent in self.env.agents:
+            if agent == self:
+                continue
+
+            if self.link(agent):
+                dist = np.sqrt((agent.x - dst.x)**2 + (agent.y - dst.y)**2)
+
+                if dist < best_dist:
+                    best_dist = dist
+                    best_agent = agent
+
+        return best_agent
+    
 
     def obs(self):
         print(f"Agent x: {self.x}, Agent y: {self.y}")
 
 
 class Comm_Layer:
-    def __init__(self, comm_distance, speed=1.0):
+    def __init__(self, comm_distance, speed=5.0):
         self.comm_distance = comm_distance
         self.speed = speed  # units per timestep
 
+    def distance(self, a1, a2):
+        return np.sqrt((a1.x - a2.x)**2 + (a1.y - a2.y)**2)
+
     def can_transmit(self, a1, a2):
-        dist = np.sqrt((a1.x - a2.x)**2 + (a1.y - a2.y)**2)
-        return dist <= self.comm_distance
+        return self.distance(a1, a2) <= self.comm_distance
 
     def transmission_delay(self, a1, a2):
-        dist = np.sqrt((a1.x - a2.x)**2 + (a1.y - a2.y)**2)
+        dist = self.distance(a1, a2)
         return int(np.ceil(dist / self.speed))
 
 
@@ -98,6 +143,10 @@ class Packet:
         self.created_time = created_time
         self.hops = 0
         self.is_ack = False
+
+
+    def info(self):
+        print(f"Seq: {self.seq} Src: {self.src.name} Dst: {self.dst.name} ACK: {self.is_ack}")
 
 
 class Environment:
@@ -114,6 +163,9 @@ class Environment:
         self.total_dropped = 0
         self.rtts = []
 
+        for agent in self.agents:
+            agent.env = self
+
     def add_agent(self, agent):
         self.agents.append(agent)
     
@@ -121,18 +173,20 @@ class Environment:
         pass
 
     def step(self):
+        print("\n" + "="*25)
+        print(f"STEP {self.time}")
+        print("="*25)
+
         self.time += 1
 
+        # Transmit
+        for agent in self.agents:
+            self.transmit(agent)
 
-
-        # transmit between all pairs (simple)
-        for a1 in self.agents:
-            for a2 in self.agents:
-                if a1 != a2:
-                    self.transmit(a1, a2)
-
+        # Deliver packets
         self.process_in_flight()
 
+        # Process received
         for agent in self.agents:
             agent.process_received(self.time)
             agent.check_timeouts(self.time)
@@ -142,8 +196,11 @@ class Environment:
     def process_in_flight(self):
         delivered = []
 
+        print(f"[ENV PROCESS IN FLIGHT]")
+
         for pkt, receiver, t in self.in_flight:
             if t <= self.time:
+                print(f"Packet delivered to {receiver.name}")
                 receiver.recv_queue.append(pkt)
                 delivered.append((pkt, receiver, t))
 
@@ -160,14 +217,21 @@ class Environment:
             return True
         return False
 
-    def transmit(self, sender, receiver):
-        if sender.comm_layer.can_transmit(sender, receiver):
-            if sender.send_queue:
-                pkt = sender.send_queue.pop(0)
+    
+    def transmit(self, sender):
+        if sender.send_queue:
+            pkt, receiver = sender.send_queue.pop(0)
+
+            if sender.comm_layer.can_transmit(sender, receiver):
                 delay = sender.comm_layer.transmission_delay(sender, receiver)
                 delivery_time = self.time + delay
 
+                print(f"{sender.name} → {receiver.name} | delay={delay}")
+
                 self.in_flight.append((pkt, receiver, delivery_time))
+            else:
+                print(f"{sender.name} cannot reach {receiver.name} → dropped")
+
 
     def display(self):
         for i in range(self.grid.size):
@@ -192,10 +256,11 @@ if __name__ == "__main__":
     
 
     agent1.move(0,0)
-    agent2.move(9,9)
-    agent3.move(5,5)
+    agent2.move(6,4)
+    agent3.move(3,2)
 
     agent1.send_packet(agent2, current_time=0)
+    print("Agent 1 packet transmission started")
 
     for _ in range(10):
         env.step()
