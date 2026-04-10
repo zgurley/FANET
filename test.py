@@ -36,7 +36,7 @@ class Agent:
         self.unacked[self.seq_num] = (pkt, current_time)
         
 
-        next_hop = self.get_next_hop(dst)
+        next_hop = self.get_next_hop(dst, pkt)
         if next_hop:
             print(f"{self.name} → {next_hop.name}")
             self.send_queue.append((pkt, next_hop))
@@ -60,7 +60,7 @@ class Agent:
                     ack = Packet(self, pkt.src, pkt.seq, current_time)
                     ack.is_ack = True
 
-                    next_hop = self.get_next_hop(pkt.src)
+                    next_hop = self.get_next_hop(pkt.src, ack)
                     if next_hop:
                         print(f"{self.name} ACK → {next_hop.name}")
                         self.send_queue.append((ack, next_hop))
@@ -69,17 +69,20 @@ class Agent:
                     if pkt.seq in self.unacked:
                         rtt = current_time - self.unacked[pkt.seq][1]
                         print(f"{self.name} received ACK | RTT = {rtt}")
+                        self.env.rtts.append(rtt)
+                        self.env.total_delivered += 1
                         del self.unacked[pkt.seq]
 
             else:
                 pkt.hops += 1
-                next_hop = self.get_next_hop(pkt.dst)
+                next_hop = self.get_next_hop(pkt.dst, pkt)
 
                 if next_hop:
-                    print(f"{self.name} forwarding → {next_hop.name}")
+                    print(f"{self.name} forwarding -> {next_hop.name}")
                     new_packets.append((pkt, next_hop))
                 else:
                     print(f"{self.name} cannot forward packet")
+                    self.env.total_dropped += 1
 
         self.recv_queue = []
         self.send_queue.extend(new_packets)
@@ -92,17 +95,19 @@ class Agent:
             if current_time - send_time > timeout:
                 print(f"{self.name} timeout → retransmitting seq {seq}")
 
-                next_hop = self.get_next_hop(pkt.dst)
+                next_hop = self.get_next_hop(pkt.dst, pkt)
                 if next_hop:
                     self.send_queue.append((pkt, next_hop))
                     self.unacked[seq] = (pkt, current_time)
 
-    def get_next_hop(self, dst):
+    def get_next_hop(self, dst, pkt=None):
         best_agent = None
         best_dist = float('inf')
 
         for agent in self.env.agents:
             if agent == self:
+                continue
+            if pkt and agent.name in pkt.visited:
                 continue
 
             if self.link(agent):
@@ -143,7 +148,7 @@ class Packet:
         self.created_time = created_time
         self.hops = 0
         self.is_ack = False
-
+        self.visited = {src.name}
 
     def info(self):
         print(f"Seq: {self.seq} Src: {self.src.name} Dst: {self.dst.name} ACK: {self.is_ack}")
@@ -227,10 +232,19 @@ class Environment:
                 delivery_time = self.time + delay
 
                 print(f"{sender.name} → {receiver.name} | delay={delay}")
+                self.total_sent += 1
 
                 self.in_flight.append((pkt, receiver, delivery_time))
             else:
                 print(f"{sender.name} cannot reach {receiver.name} → dropped")
+                self.total_dropped += 1
+
+    def metrics(self):
+        total = self.total_delivered + self.total_dropped
+        psr  = self.total_delivered / total if total else 0
+        rtt  = np.mean(self.rtts) if self.rtts else 0
+        tput = self.total_delivered / self.time if self.time else 0
+        print(f"\nPacket Success Ratio={psr:.2f} | Loss={1-psr:.2f} | RTT={rtt:.2f} | Throughput={tput:.4f}")
 
 
     def display(self):
@@ -265,3 +279,4 @@ if __name__ == "__main__":
     for _ in range(10):
         env.step()
 
+    env.metrics()
