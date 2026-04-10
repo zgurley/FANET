@@ -1,5 +1,6 @@
 
 import numpy as np
+import random
 
 
 class Agent:
@@ -33,7 +34,7 @@ class Agent:
     def send_packet(self, dst, current_time):
         print(f"{self.name}: Send packet function")
         pkt = Packet(self, dst, self.seq_num, current_time)
-        self.unacked[self.seq_num] = (pkt, current_time)
+        self.unacked[self.seq_num] = (pkt, current_time, 0)
         
 
         next_hop = self.get_next_hop(dst, pkt)
@@ -88,17 +89,21 @@ class Agent:
         self.send_queue.extend(new_packets)
 
 
-    def check_timeouts(self, current_time, timeout=10):
+    def check_timeouts(self, current_time, timeout=10, max_retries=3):
         for seq in list(self.unacked.keys()):
-            pkt, send_time = self.unacked[seq]
-
+            pkt, send_time, retries = self.unacked[seq]
             if current_time - send_time > timeout:
-                print(f"{self.name} timeout → retransmitting seq {seq}")
-
+                if retries >= max_retries:
+                    print(f"{self.name} seq {seq} exceeded max retries → giving up")
+                    self.env.total_dropped += 1
+                    del self.unacked[seq]
+                    continue
+                pkt.visited = {self.name}
+                print(f"{self.name} timeout → retransmitting seq {seq} (attempt {retries+1})")
                 next_hop = self.get_next_hop(pkt.dst, pkt)
                 if next_hop:
                     self.send_queue.append((pkt, next_hop))
-                    self.unacked[seq] = (pkt, current_time)
+                self.unacked[seq] = (pkt, current_time, retries + 1)
 
     def get_next_hop(self, dst, pkt=None):
         best_agent = None
@@ -118,6 +123,13 @@ class Agent:
                     best_agent = agent
 
         return best_agent
+
+    def move_random(self):
+        dx, dy = random.choice([(0,1),(0,-1),(1,0),(-1,0)])
+        self.x = np.clip(self.x + dx, 0, self.grid_size - 1)
+        self.y = np.clip(self.y + dy, 0, self.grid_size - 1)
+
+    
     
 
     def obs(self):
@@ -181,6 +193,9 @@ class Environment:
         print("\n" + "="*25)
         print(f"STEP {self.time}")
         print("="*25)
+
+        for agent in self.agents:
+            agent.move_random()
 
         self.time += 1
 
@@ -276,7 +291,10 @@ if __name__ == "__main__":
     agent1.send_packet(agent2, current_time=0)
     print("Agent 1 packet transmission started")
 
-    for _ in range(10):
+    for step in range(50):
         env.step()
+
+        if step % 5 == 0:
+            agent1.send_packet(agent2, current_time=env.time)
 
     env.metrics()
