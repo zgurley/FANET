@@ -159,20 +159,20 @@ class CombinedController:
                  epsilon_min=0.05, epsilon_decay=0.995,
                  target_update=10):
 
-        self.policy        = policy_net
-        self.target        = target_net
-        self.optimizer     = optimizer
-        self.move_buffer   = move_buffer
-        self.route_buffer  = route_buffer
-        self.epsilon       = epsilon
-        self.device        = device
-        self.grid_size     = grid_size
-        self.gamma         = gamma
-        self.batch_size    = batch_size
-        self.epsilon_min   = epsilon_min
+        self.policy = policy_net
+        self.target = target_net
+        self.optimizer = optimizer
+        self.move_buffer = move_buffer
+        self.route_buffer = route_buffer
+        self.epsilon = epsilon
+        self.device = device
+        self.grid_size = grid_size
+        self.gamma = gamma
+        self.batch_size = batch_size
+        self.epsilon_min = epsilon_min
         self.epsilon_decay = epsilon_decay
         self.target_update = target_update
-        self.steps         = 0
+        self.steps = 0
 
         self.move_last  = {}   # agent_name → (obs, action)
         self.route_last = {}   # agent_name → (obs, action, neighbors, dst)
@@ -608,7 +608,7 @@ target_update = 10
 start_episode  = 0
 reward_history = []
 
-version   = 1
+version = 2
 save_path = f"fanet_cnn_v{version}.pth"
 
 os.makedirs("SavePoints", exist_ok=True)
@@ -620,7 +620,7 @@ if os.path.exists(full_path):
     # )
     start_episode = 0
     epsilon = 1.0
-    print("Starting new training -- Change this")
+    print("Starting new training -- Change this to load the model")
 else:
     start_episode = 0
     epsilon = 1.0
@@ -679,12 +679,12 @@ if __name__ == "__main__":
         controller.epsilon = max(epsilon_min, controller.epsilon * epsilon_decay)
         metrics["total_reward"].append(env.total_delivered * 10 - env.total_dropped * 5)
 
-        if (episode + 1) % 1 == 0:
+        if (episode + 1) % 100 == 0:
             total = metrics["delivered"] + metrics["lost"]
             psr = metrics["delivered"] / total if total else 0
             rtt = np.mean(metrics["rtts"]) if metrics["rtts"] else 0
             tput = metrics["delivered"] / metrics["total_steps"] if metrics["total_steps"] else 0
-            avg_reward = np.mean(metrics["total_reward"][-1:])
+            avg_reward = np.mean(metrics["total_reward"][-100:])
 
             print(f"Ep {episode+1} | ε={controller.epsilon:.3f} | PSR={psr:.2f} | "
                   f"Loss={1-psr:.2f} | RTT={rtt:.2f} | Throughput={tput:.4f} | AvgReward={avg_reward:.3f}")
