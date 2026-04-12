@@ -1,6 +1,7 @@
-
-import numpy as np
 import random
+
+import matplotlib.pyplot as plt
+import numpy as np
 
 
 class Agent:
@@ -125,9 +126,20 @@ class Agent:
         return best_agent
 
     def move_random(self):
-        dx, dy = random.choice([(0,1),(0,-1),(1,0),(-1,0)])
+        linked_before = {a.name for a in self.env.agents if a != self and self.link(a)}
+
+        dx, dy = random.choice([(0,1),(0,-1),(1,0),(-1,0), (0,0)])
         self.x = np.clip(self.x + dx, 0, self.grid_size - 1)
         self.y = np.clip(self.y + dy, 0, self.grid_size - 1)
+
+        linked_after = {a.name for a in self.env.agents if a != self and self.link(a)}
+
+        for name in linked_before - linked_after:
+            print(f"[LINK BROKEN]  {self.name} ↔ {name}")
+            self.env.link_breaks += 1
+        for name in linked_after - linked_before:
+            print(f"[LINK FORMED]  {self.name} ↔ {name}")
+            self.env.link_formations += 1
 
     
     
@@ -179,15 +191,53 @@ class Environment:
         self.total_delivered = 0
         self.total_dropped = 0
         self.rtts = []
+        self.link_breaks = 0
+        self.link_formations = 0
+        self.connectivity_history = []
 
         for agent in self.agents:
             agent.env = self
+
+    def get_connectivity_graph(self):
+        graph = {}
+        for agent in self.agents:
+            graph[agent.name] = []
+            for other in self.agents:
+                if other != agent and agent.link(other):
+                    graph[agent.name].append(other.name)
+        return graph
+
+    def print_connectivity(self):
+        graph = self.get_connectivity_graph()
+        print("[CONNECTIVITY]")
+        for agent, neighbors in graph.items():
+            print(f"  {agent} ↔ {neighbors}")
 
     def add_agent(self, agent):
         self.agents.append(agent)
     
     def reset(self):
         pass
+    def plot_network(self):
+        plt.figure(figsize=(6, 6))
+
+        for agent in self.agents:
+            for other in self.agents:
+                if agent.link(other):
+                    plt.plot([agent.x, other.x], [agent.y, other.y],
+                            'b-', alpha=0.3, linewidth=1)
+
+        # draw agents
+        for agent in self.agents:
+            plt.scatter(agent.x, agent.y, s=200, zorder=5)
+            plt.annotate(agent.name, (agent.x, agent.y),
+                        textcoords="offset points", xytext=(8, 8), fontsize=12)
+
+        plt.xlim(-1, self.size)
+        plt.ylim(-1, self.size)
+        plt.grid(True, alpha=0.3)
+        plt.title(f"Network at step {self.time}")
+        plt.show()
 
     def step(self):
         print("\n" + "="*25)
@@ -196,6 +246,10 @@ class Environment:
 
         for agent in self.agents:
             agent.move_random()
+
+        self.print_connectivity()
+
+        self.connectivity_history.append(self.get_connectivity_graph())
 
         self.time += 1
 
@@ -210,8 +264,6 @@ class Environment:
         for agent in self.agents:
             agent.process_received(self.time)
             agent.check_timeouts(self.time)
-
-
 
     def process_in_flight(self):
         delivered = []
@@ -259,18 +311,13 @@ class Environment:
         psr  = self.total_delivered / total if total else 0
         rtt  = np.mean(self.rtts) if self.rtts else 0
         tput = self.total_delivered / self.time if self.time else 0
-        print(f"\nPacket Success Ratio={psr:.2f} | Loss={1-psr:.2f} | RTT={rtt:.2f} | Throughput={tput:.4f}")
+        stability = self.link_breaks / self.time if self.time else 0
+        print(f"\nPacket Success Ratio={psr:.2f} | Loss={1-psr:.2f} | RTT={rtt:.2f} | Throughput={tput:.4f} | LinkBreaks/step={stability:.3f}")
 
 
     def display(self):
         for i in range(self.grid.size):
             print(self.grid[i])
-
-
-
-
-
-
 
 
 if __name__ == "__main__":
@@ -293,6 +340,9 @@ if __name__ == "__main__":
 
     for step in range(50):
         env.step()
+
+        if step % 10 == 0:
+            env.plot_network();
 
         if step % 5 == 0:
             agent1.send_packet(agent2, current_time=env.time)
