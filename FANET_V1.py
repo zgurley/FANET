@@ -752,18 +752,22 @@ controller = CombinedController(
 
 episodes = 1000
 
-os.makedirs("Logs", exist_ok=True)
-_log_path = f"Logs/metrics_v{version}.csv"
-_csv_file  = open(_log_path, "w", newline="")
-_csv_writer = csv.DictWriter(_csv_file, fieldnames=[
-    "episode", "epsilon", "avg_reward_100", "ep_reward",
-    "psr", "avg_rtt", "link_breaks", "link_formations",
-    "total_delivered", "total_dropped", "total_sent", "success",
-])
-_csv_writer.writeheader()
-print(f"Logging metrics to {_log_path}")
+
 
 if __name__ == "__main__":
+
+    os.makedirs("Logs", exist_ok=True)
+    _log_path = f"Logs/metrics_v{version}.csv"
+    _csv_file  = open(_log_path, "w", newline="")
+    _csv_writer = csv.DictWriter(_csv_file, fieldnames=[
+        "episode", "epsilon", "avg_reward_100", "ep_reward",
+        "psr", "avg_rtt", "link_breaks", "link_formations",
+        "total_delivered", "total_dropped", "total_sent", "success",
+    ])
+    _csv_writer.writeheader()
+    print(f"Logging metrics to {_log_path}")
+
+
     total_successes = 0
 
     for episode in range(start_episode, episodes):
@@ -847,18 +851,18 @@ if __name__ == "__main__":
             #     episode + 1, controller.epsilon, reward_history, save_path,
             # )
 
-            _csv_file.close()
- 
-            _summary = {
-                "total_episodes":      episodes - start_episode,
-                "total_successes":     total_successes,
-                "overall_success_rate":round(total_successes / max(1, episodes - start_episode), 4),
-                "final_epsilon":       round(controller.epsilon, 5),
-                "mean_ep_reward":      round(float(np.mean(reward_history)), 4),
-            }
-            with open(f"Logs/summary_v{version}.json", "w") as _f:
-                json.dump(_summary, _f, indent=2)
-            print(f"Metrics saved. Summary: {_summary}")
+    _csv_file.close()
+
+    _summary = {
+        "total_episodes":      episodes - start_episode,
+        "total_successes":     total_successes,
+        "overall_success_rate":round(total_successes / max(1, episodes - start_episode), 4),
+        "final_epsilon":       round(controller.epsilon, 5),
+        "mean_ep_reward":      round(float(np.mean(reward_history)), 4),
+    }
+    with open(f"Logs/summary_v{version}.json", "w") as _f:
+        json.dump(_summary, _f, indent=2)
+    print(f"Metrics saved. Summary: {_summary}") 
 
 
     def visualize_episode(env, controller):
@@ -872,7 +876,7 @@ if __name__ == "__main__":
  
         for _ in range(env.max_steps):
  
-            
+            # ── snapshot state BEFORE the step ───────────────────────────────
             pos_snapshot = np.array(
                 [loc.copy() for loc in env._agent_locations], dtype=np.int32)
             rec_positions.append(pos_snapshot)
@@ -896,8 +900,9 @@ if __name__ == "__main__":
                 f"Dropped: {env.total_dropped}"
             )
  
-            
-            actions = [controller.pick_move(i, obs_list[i]) for i in range(env.num_agents)]
+            # ── step ─────────────────────────────────────────────────────────
+            actions = [controller.pick_move(i, obs_list[i])
+                       for i in range(env.num_agents)]
             next_obs_list, _, _, truncated, _ = env.step(actions)
  
             env.transmit()
