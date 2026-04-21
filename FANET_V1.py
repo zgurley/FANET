@@ -13,6 +13,10 @@ from gymnasium import spaces
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
 
+import csv
+import json
+import time
+
 
 REWARD_DELIVERY = 25.0
 REWARD_HOP = -0.1
@@ -23,6 +27,7 @@ REWARD_ISOLATED = -3.0
 MAX_NEIGHBORS = 5
 MOVEMENT_ACTIONS = 5
 ROUTING_ACTIONS = MAX_NEIGHBORS
+
 
 
 class EnvironmentDataset:
@@ -64,7 +69,7 @@ class Packet:
 
 class GridWorldEnv(gym.Env):
 
-    def __init__(self, dataset,num_agents = 5, comm_range = 3, R = 3, max_steps = 200):
+    def __init__(self, dataset,num_agents = 5, comm_range = 3, R = 3, max_steps = 200, render_mode=None):
         super().__init__()
 
         self.dataset = dataset
@@ -77,6 +82,7 @@ class GridWorldEnv(gym.Env):
 
         self.num_agents = num_agents
         self.comm_range = comm_range
+        self.render_mode  = render_mode
 
         self._action_to_direction = {
             0: np.array([-1,  0]),  # up
@@ -92,6 +98,12 @@ class GridWorldEnv(gym.Env):
             shape = (4, self.window_size, self.window_size),
             dtype = np.float32
         )
+
+
+        # Rendering
+        self._fig = None
+        self._ax  = None
+        self._im  = None
 
         self.action_space = spaces.Discrete(5)
 
@@ -740,6 +752,17 @@ controller = CombinedController(
 
 episodes = 1000
 
+os.makedirs("Logs", exist_ok=True)
+_log_path = f"Logs/metrics_v{version}.csv"
+_csv_file  = open(_log_path, "w", newline="")
+_csv_writer = csv.DictWriter(_csv_file, fieldnames=[
+    "episode", "epsilon", "avg_reward_100", "ep_reward",
+    "psr", "avg_rtt", "link_breaks", "link_formations",
+    "total_delivered", "total_dropped", "total_sent", "success",
+])
+_csv_writer.writeheader()
+print(f"Logging metrics to {_log_path}")
+
 if __name__ == "__main__":
     total_successes = 0
 
@@ -784,6 +807,28 @@ if __name__ == "__main__":
         if env.total_delivered > 0:
             total_successes += 1
 
+
+
+
+
+
+        _total_pkts = env.total_delivered + env.total_dropped
+        _csv_writer.writerow({
+            "episode":         episode + 1,
+            "epsilon":         round(controller.epsilon, 5),
+            "avg_reward_100":  round(float(np.mean(reward_history[-100:])), 4),
+            "ep_reward":       round(ep_reward, 4),
+            "psr":             round(env.total_delivered / _total_pkts, 4) if _total_pkts else 0.0,
+            "avg_rtt":         round(float(np.mean(env.rtts)), 4) if env.rtts else 0.0,
+            "link_breaks":     env.link_breaks,
+            "link_formations": env.link_formations,
+            "total_delivered": env.total_delivered,
+            "total_dropped":   env.total_dropped,
+            "total_sent":      env.total_sent,
+            "success":         int(env.total_delivered > 0),
+        })
+        _csv_file.flush()
+
         if (episode + 1) % 100 == 0:
             avg_reward = np.mean(reward_history[-100:])
             success_rate = total_successes / (episode + 1)
@@ -802,55 +847,86 @@ if __name__ == "__main__":
             #     episode + 1, controller.epsilon, reward_history, save_path,
             # )
 
+            _csv_file.close()
+ 
+            _summary = {
+                "total_episodes":      episodes - start_episode,
+                "total_successes":     total_successes,
+                "overall_success_rate":round(total_successes / max(1, episodes - start_episode), 4),
+                "final_epsilon":       round(controller.epsilon, 5),
+                "mean_ep_reward":      round(float(np.mean(reward_history)), 4),
+            }
+            with open(f"Logs/summary_v{version}.json", "w") as _f:
+                json.dump(_summary, _f, indent=2)
+            print(f"Metrics saved. Summary: {_summary}")
+
 
     def visualize_episode(env, controller):
         obs_list, _ = env.reset()
         env.send_packet(env._src_idx, env._dst_idx, controller)
         controller.epsilon = 0.0
-
-        frames = []
-
+ 
+        rec_positions = []   # list of (num_agents, 2) arrays
+        rec_links     = []   # list of edge-lists  [(i,j), ...]
+        rec_hud       = []   # list of HUD strings
+ 
         for _ in range(env.max_steps):
-            grid = np.zeros((env.size, env.size))
-
-            for ox, oy in np.argwhere(env._obstacle_mask):
-                grid[ox, oy] = -1
-
-            for i, loc in enumerate(env._agent_locations):
-                grid[loc[0], loc[1]] = i + 1
-
-            frames.append(grid.copy())
-
-            actions = [controller.pick_move(i, obs_list[i])
-                    for i in range(env.num_agents)]
+ 
+            
+            pos_snapshot = np.array(
+                [loc.copy() for loc in env._agent_locations], dtype=np.int32)
+            rec_positions.append(pos_snapshot)
+ 
+            edges = []
+            drawn = set()
+            for i in range(env.num_agents):
+                for j in env.get_neighbors(i):
+                    key = (min(i, j), max(i, j))
+                    if key not in drawn:
+                        drawn.add(key)
+                        edges.append(key)
+            rec_links.append(edges)
+ 
+            total_pkts = env.total_delivered + env.total_dropped
+            psr = env.total_delivered / total_pkts if total_pkts else 0.0
+            rec_hud.append(
+                f"Step {env.current_step:>3}/{env.max_steps}   "
+                f"PSR: {psr:.2f}   "
+                f"Delivered: {env.total_delivered}   "
+                f"Dropped: {env.total_dropped}"
+            )
+ 
+            
+            actions = [controller.pick_move(i, obs_list[i]) for i in range(env.num_agents)]
             next_obs_list, _, _, truncated, _ = env.step(actions)
-
+ 
             env.transmit()
             env.process_in_flight()
             env.process_received(controller)
             env.check_timeouts(controller)
-
+ 
+            if not env.in_flight and not any(env.send_queues):
+                env.send_packet(env._src_idx, env._dst_idx, controller)
+ 
             obs_list = next_obs_list
             if truncated:
                 break
-
-        fig, ax = plt.subplots()
-        im = ax.imshow(frames[0], cmap="tab10", vmin=-1, vmax=5)
-        ax.set_title("Episode Visualization")
-        plt.colorbar(im, ax=ax, label="-1=wall | 1-5=agents")
-
-        def update(frame):
-            im.set_data(frames[frame])
-            ax.set_title(f"Step {frame}")
-            return [im]
-
-        ani = animation.FuncAnimation(
-            fig, update, frames=len(frames), interval=200, blit=True
+ 
+        # ── save replay file ──────────────────────────────────────────────────
+        replay_path = f"Logs/replay_v{version}.npz"
+        np.savez(
+            replay_path,
+            obstacle_mask  = env._obstacle_mask,
+            agent_positions= np.array(rec_positions, dtype=np.int32),
+            links          = np.array(rec_links,     dtype=object),
+            hud            = np.array(rec_hud,       dtype=object),
+            src_idx        = env._src_idx,
+            dst_idx        = env._dst_idx,
+            comm_range     = env.comm_range,
+            num_agents     = env.num_agents,
+            grid_size      = env.size,
         )
-
-        # saves to same folder as your script
-        ani.save("episode.gif", writer="pillow", fps=5)
-        print("Saved episode.gif")
-        plt.close()
-
+        print(f"Replay saved → {replay_path}  ({len(rec_positions)} steps)")
+        print("Run  python visualise.py  to watch the episode.")
+ 
     visualize_episode(env, controller)
