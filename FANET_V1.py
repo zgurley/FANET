@@ -64,7 +64,16 @@ class Packet:
 
 class GridWorldEnv(gym.Env):
 
-    def __init__(self, dataset,num_agents = 5, comm_range = 3, R = 3, max_steps = 200):
+    def __init__(
+        self,
+        dataset,
+        num_agents=5,
+        comm_range=3,
+        R=3,
+        max_steps=200,
+        movement_mode="rl",
+        routing_mode="rl",
+    ):
         super().__init__()
 
         self.dataset = dataset
@@ -77,6 +86,9 @@ class GridWorldEnv(gym.Env):
 
         self.num_agents = num_agents
         self.comm_range = comm_range
+
+        self.movement_mode = movement_mode
+        self.routing_mode = routing_mode
 
         self._action_to_direction = {
             0: np.array([-1,  0]),  # up
@@ -102,6 +114,10 @@ class GridWorldEnv(gym.Env):
         self.total_delivered = 0
         self.total_dropped = 0
         self.rtts = []
+
+        self.total_packets_created = 0
+        self.total_transmissions = 0
+        self.delivered_hops = []
 
         self.send_queues = []
         for _ in range(num_agents):
