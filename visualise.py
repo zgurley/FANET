@@ -17,7 +17,6 @@ import matplotlib.patches as mpatches
 import matplotlib.patheffects as pe
 import matplotlib.animation as animation
 
-# ── visual constants (mirror what main.py uses) ──────────────────────────────
 AGENT_COLOURS = [
     "#00FFCC",  # 0 = source
     "#FF4466",  # 1 = destination
@@ -31,9 +30,6 @@ LINK_COLOUR     = "#00FFCC55"
 COMM_RANGE_ALPHA = 0.10
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-#  Load replay
-# ══════════════════════════════════════════════════════════════════════════════
 
 def load_replay(path: str) -> dict:
     data = np.load(path, allow_pickle=True)
@@ -49,10 +45,6 @@ def load_replay(path: str) -> dict:
         "grid_size":       int(data["grid_size"]),
     }
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  Draw a single frame onto an Axes
-# ══════════════════════════════════════════════════════════════════════════════
 
 def draw_frame(ax, replay: dict, t: int):
     grid_size   = replay["grid_size"]
@@ -144,9 +136,6 @@ def draw_frame(ax, replay: dict, t: int):
               labelcolor="white", facecolor="#111122", edgecolor="#333355")
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-#  Live human-mode playback
-# ══════════════════════════════════════════════════════════════════════════════
 
 def play_human(replay: dict, fps: int = 8):
     """
@@ -176,9 +165,6 @@ def play_human(replay: dict, fps: int = 8):
     plt.show()
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-#  Optionally save as GIF instead of live playback
-# ══════════════════════════════════════════════════════════════════════════════
 
 def save_gif(replay: dict, out_path: str = "episode.gif", fps: int = 8):
     T = replay["agent_positions"].shape[0]
@@ -199,10 +185,6 @@ def save_gif(replay: dict, out_path: str = "episode.gif", fps: int = 8):
     print(f"Saved → {out_path}  ({T} frames @ {fps} fps)")
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-#  Entry point
-# ══════════════════════════════════════════════════════════════════════════════
-
 if __name__ == "__main__":
     replay_path = sys.argv[1] if len(sys.argv) > 1 else "Logs/replay_v2.npz"
 
@@ -214,7 +196,4 @@ if __name__ == "__main__":
     print(f"  Agents     : {replay['num_agents']}")
     print(f"  Steps      : {T}")
 
-    # ── choose mode ──────────────────────────────────────────────────────────
-    # Switch to save_gif(...) if you are on a headless server.
     play_human(replay, fps=8)
-    # save_gif(replay, out_path="episode.gif", fps=8)

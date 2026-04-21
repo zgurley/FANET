@@ -600,7 +600,6 @@ class CombinedController:
         self.move_last  = {}
         self.route_last = {}
 
-    # ── MOVEMENT ──────────────────────────────
     def pick_move(self, agent_idx, obs):
         if random.random() < self.epsilon:
             action = random.randint(0, MOVEMENT_ACTIONS - 1)
@@ -620,7 +619,6 @@ class CombinedController:
         self.move_buffer.push(obs, action, reward_val, next_obs, float(done))
         self._train_move()
 
-    # ── ROUTING ───────────────────────────────
     def pick_next_hop(self, agent_idx, neighbors, obs):
         if not neighbors:
             return None
@@ -643,7 +641,6 @@ class CombinedController:
         self.route_buffer.push(obs, action, reward_val, obs, float(done))
         self._train_route()
 
-    # ── TRAINING ──────────────────────────────
     def _train_move(self):
         if len(self.move_buffer) < self.batch_size:
             return
@@ -869,18 +866,17 @@ if __name__ == "__main__":
         obs_list, _ = env.reset()
         env.send_packet(env._src_idx, env._dst_idx, controller)
         controller.epsilon = 0.0
- 
+
         rec_positions = []   # list of (num_agents, 2) arrays
         rec_links     = []   # list of edge-lists  [(i,j), ...]
         rec_hud       = []   # list of HUD strings
- 
+
         for _ in range(env.max_steps):
- 
-            # ── snapshot state BEFORE the step ───────────────────────────────
+
             pos_snapshot = np.array(
                 [loc.copy() for loc in env._agent_locations], dtype=np.int32)
             rec_positions.append(pos_snapshot)
- 
+
             edges = []
             drawn = set()
             for i in range(env.num_agents):
@@ -890,7 +886,7 @@ if __name__ == "__main__":
                         drawn.add(key)
                         edges.append(key)
             rec_links.append(edges)
- 
+
             total_pkts = env.total_delivered + env.total_dropped
             psr = env.total_delivered / total_pkts if total_pkts else 0.0
             rec_hud.append(
@@ -899,25 +895,22 @@ if __name__ == "__main__":
                 f"Delivered: {env.total_delivered}   "
                 f"Dropped: {env.total_dropped}"
             )
- 
-            # ── step ─────────────────────────────────────────────────────────
-            actions = [controller.pick_move(i, obs_list[i])
-                       for i in range(env.num_agents)]
+
+            actions = [controller.pick_move(i, obs_list[i]) for i in range(env.num_agents)]
             next_obs_list, _, _, truncated, _ = env.step(actions)
- 
+
             env.transmit()
             env.process_in_flight()
             env.process_received(controller)
             env.check_timeouts(controller)
- 
+
             if not env.in_flight and not any(env.send_queues):
                 env.send_packet(env._src_idx, env._dst_idx, controller)
- 
+
             obs_list = next_obs_list
             if truncated:
                 break
- 
-        # ── save replay file ──────────────────────────────────────────────────
+
         replay_path = f"Logs/replay_v{version}.npz"
         np.savez(
             replay_path,
@@ -933,5 +926,5 @@ if __name__ == "__main__":
         )
         print(f"Replay saved → {replay_path}  ({len(rec_positions)} steps)")
         print("Run  python visualise.py  to watch the episode.")
- 
+
     visualize_episode(env, controller)
