@@ -294,6 +294,10 @@ class GridWorldEnv(gym.Env):
         self.rtts = []
         self.in_flight = []
 
+        self.total_packets_created = 0
+        self.total_transmissions = 0
+        self.delivered_hops = []
+
         self.send_queues = []
         for _ in range(self.num_agents):
             self.send_queues.append([])
