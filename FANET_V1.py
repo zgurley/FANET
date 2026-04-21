@@ -490,6 +490,17 @@ class GridWorldEnv(gym.Env):
         print("\n".join(" ".join(row) for row in grid))
         print()
 
+    def random_movement_actions(self):
+        actions = []
+
+        for i in range(self.num_agents):
+            if i == self._src_idx or i == self._dst_idx:
+                actions.append(4)  # This ensures source and destination drones don't move, just like the step() method
+            else:
+                actions.append(np.random.randint(0, MOVEMENT_ACTIONS))
+
+        return actions
+
 
 class Combined_QNetwork(nn.Module):
 
