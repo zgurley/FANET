@@ -28,7 +28,6 @@ class EnvironmentDataset:
         self.num_envs = self.obstacles.shape[0]
         self.grid_size = grid_size
 
-
     def sample(self):
         idx = np.random.randint(0, self.num_envs)
 
@@ -41,7 +40,7 @@ class EnvironmentDataset:
 
 class GridWorldEnv(gym.Env):
 
-    def __init__(self, dataset, R=3):
+    def __init__(self, dataset, R=3, max_steps=200):
         super().__init__()
 
         self.dataset = dataset
@@ -50,6 +49,16 @@ class GridWorldEnv(gym.Env):
         self.R = R
         self.window_size = 2 * R + 1
 
+        self.max_steps = max_steps
+
+        self._action_to_direction = {
+            0: np.array([-1,  0]),  # up
+            1: np.array([ 1,  0]),  # down
+            2: np.array([ 0, -1]),  # left
+            3: np.array([ 0,  1]),  # right
+            4: np.array([ 0,  0]),  # hover
+        }
+
         self.observation_space = spaces.Box(
             low=0.0,
             high=1.0,
@@ -57,7 +66,7 @@ class GridWorldEnv(gym.Env):
             dtype=np.float32
         )
 
-        self.action_space = spaces.Discrete(4)
+        self.action_space = spaces.Discrete(5)
 
 
     def _get_obs(self):
@@ -106,13 +115,12 @@ class GridWorldEnv(gym.Env):
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
 
-        # ⚡ O(1) sampling
+        # O(1) sampling
         obstacle_mask, agent_pos, target_pos = self.dataset.sample()
 
         self._obstacle_mask = obstacle_mask
         self._agent_location = agent_pos.copy()
         self._target_location = target_pos.copy()
-
         self.current_step = 0
 
         return self._get_obs(), self._get_info()
@@ -121,13 +129,9 @@ class GridWorldEnv(gym.Env):
     def step(self, action):
         direction = self._action_to_direction[action]
 
-        new_position = np.clip(
-            self._agent_location + direction,
-            0,
-            self.size - 1
-        )
+        new_position = np.clip(self._agent_location + direction, 0, self.size - 1)
 
-        # ⚡ Boolean mask check instead of set lookup
+        # Boolean mask check instead of set lookup
         if not self._obstacle_mask[new_position[0], new_position[1]]:
             self._agent_location = new_position
 
@@ -233,14 +237,14 @@ def save_checkpoint(policy_net, target_net, optimizer, episode, epsilon, reward_
         "epsilon": epsilon,
         "reward_history": reward_history,
     }
-    torch.save(checkpoint, path)
-    #torch.save(checkpoint, os.path.join("SavePoints", path))
+
+    torch.save(checkpoint, os.path.join("SavePoints", path))
     print(f"Checkpoint saved to SavePoints/{path}")
 
 
 
 
-def load_checkpoint(policy_net, target_net, optimizer, path, save_history, device):
+def load_checkpoint(policy_net, target_net, optimizer, path, device):
 
     checkpoint = torch.load(
         os.path.join("SavePoints", path),
@@ -300,7 +304,6 @@ if os.path.exists(full_path):
         target_net,
         optimizer,
         save_path,  # pass only the filename
-        reward_history,
         device
     )
 else:
@@ -308,4 +311,72 @@ else:
     epsilon = 1.0  # or your starting epsilon
     print("Starting new training")
 
-episodes = 1000
+episodes = 2000
+
+if __name__ == "__main__":
+    steps_done = 0
+    successes  = 0
+
+    for episode in range(start_episode, episodes):
+        obs, _       = env.reset()
+        total_reward = 0.0
+        done         = False
+
+        while not done:
+            # ε-greedy action selection
+            if random.random() < epsilon:
+                action = env.action_space.sample()
+            else:
+                with torch.no_grad():
+                    q      = policy_net(torch.FloatTensor(obs).unsqueeze(0).to(device))
+                    action = q.argmax().item()
+
+            next_obs, reward, terminated, truncated, _ = env.step(action)
+            done = terminated or truncated
+
+            replay_buffer.push(obs, action, reward, next_obs, float(done))
+            obs = next_obs
+            total_reward += reward
+            steps_done += 1
+
+            # gradient update
+            if len(replay_buffer) >= batch_size:
+                states, actions, rewards, next_states, dones = replay_buffer.sample(batch_size)
+                states, actions, rewards, next_states, dones = (
+                    states.to(device),  actions.to(device),
+                    rewards.to(device), next_states.to(device),
+                    dones.to(device),
+                )
+
+                q_values   = policy_net(states).gather(1, actions.unsqueeze(1)).squeeze()
+                with torch.no_grad():
+                    td_targets = rewards + gamma * target_net(next_states).max(1)[0] * (1 - dones)
+
+                loss = F.mse_loss(q_values, td_targets)
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+
+            # sync target network
+            if steps_done % target_update == 0:
+                target_net.load_state_dict(policy_net.state_dict())
+
+        # decay epsilon after each episode
+        epsilon = max(epsilon_min, epsilon * epsilon_decay)
+        reward_history.append(total_reward)
+
+        if terminated:
+            successes += 1
+
+        if (episode + 1) % 100 == 0:
+            avg_reward   = np.mean(reward_history[-100:])
+            success_rate = successes / (episode + 1)
+
+            print(
+                f"Ep {episode+1:4d} | ε={epsilon:.3f} | "
+                f"AvgReward={avg_reward:7.3f} | SuccessRate={success_rate:.2f}"
+            )
+            save_checkpoint(
+                policy_net, target_net, optimizer,
+                episode + 1, epsilon, reward_history, save_path,
+            )
