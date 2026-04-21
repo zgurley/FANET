@@ -18,11 +18,11 @@ import json
 import time
 
 
-REWARD_DELIVERY = 25.0
-REWARD_HOP = -0.1
-REWARD_DROP = -12.0
-REWARD_CONNECTED = 0.5
-REWARD_ISOLATED = -3.0
+REWARD_DELIVERY = 10
+REWARD_DROP = -2
+REWARD_CONNECTED = 2
+REWARD_ISOLATED = -0.5
+REWARD_HOP = +0.5
 
 MAX_NEIGHBORS = 5
 MOVEMENT_ACTIONS = 5
@@ -308,42 +308,12 @@ class GridWorldEnv(gym.Env):
 
         return self._get_all_obs(), self._get_info()
 
-
-    # def step(self, action):
-    #     direction = self._action_to_direction[action]
-
-    #     new_position = np.clip(self._agent_location + direction, 0, self.size - 1)
-
-    #     # Boolean mask check instead of set lookup
-    #     if not self._obstacle_mask[new_position[0], new_position[1]]:
-    #         self._agent_location = new_position
-
-    #     terminated = np.array_equal(
-    #         self._agent_location,
-    #         self._target_location
-    #     )
-
-    #     reward = (
-    #         1.0 if terminated
-    #         else -0.1 * np.linalg.norm(
-    #             self._agent_location - self._target_location,
-    #             ord=1
-    #         ) / (self.size - 1)
-    #     )
-
-    #     self.current_step += 1
-    #     truncated = self.current_step >= self.max_steps
-
-    #     return self._get_obs(), reward, terminated, truncated, self._get_info()
-
     def step(self, actions):
-        # snapshot connectivity before moves for link tracking
         prev_neighbors = [set(self.get_neighbors(i)) for i in range(self.num_agents)]
 
         rewards = [0.0] * self.num_agents
 
         for i, action in enumerate(actions):
-
             if i == self._src_idx or i == self._dst_idx:
                 continue
 
@@ -353,22 +323,38 @@ class GridWorldEnv(gym.Env):
             if not self._obstacle_mask[new_position[0], new_position[1]]:
                 self._agent_locations[i] = new_position
 
-            if action == 4:             # hover penalty
-                rewards[i] -= 0.05
 
-        # connectivity rewards and link break/formation tracking
+        # positioning reward — outside the action loop
+        src_pos = self._agent_locations[self._src_idx]
+        dst_pos = self._agent_locations[self._dst_idx]
+        full_dist = np.linalg.norm(dst_pos - src_pos)
+
+        for j in range(self.num_agents):
+            if j == self._src_idx or j == self._dst_idx:
+                continue
+            pos = self._agent_locations[j]
+            d_to_src = np.linalg.norm(pos - src_pos)
+            d_to_dst = np.linalg.norm(pos - dst_pos)
+            if d_to_src + d_to_dst < full_dist * 1.3:
+                rewards[j] += 0.2      # was rewards[i] — wrong agent
+
+        # connectivity rewards
         for i in range(self.num_agents):
+            if i == self._src_idx or i == self._dst_idx:
+                continue
+
             curr_neighbors = set(self.get_neighbors(i))
             self.link_breaks += len(prev_neighbors[i] - curr_neighbors)
             self.link_formations += len(curr_neighbors - prev_neighbors[i])
 
+            new_links = curr_neighbors - prev_neighbors[i]
             if len(curr_neighbors) == 0:
                 rewards[i] += REWARD_ISOLATED
-            else:
-                rewards[i] += REWARD_CONNECTED * len(curr_neighbors)
+            elif len(new_links) > 0:
+                rewards[i] += REWARD_CONNECTED * len(new_links)
 
         self.current_step += 1
-        truncated  = self.current_step >= self.max_steps
+        truncated = self.current_step >= self.max_steps
         terminated = [False] * self.num_agents
 
         return self._get_all_obs(), rewards, terminated, truncated, self._get_info()
@@ -713,7 +699,7 @@ target_update = 10
 start_episode = 0
 reward_history = []
 
-version = 2
+version = 1
 save_path = f"gridworld_multi_dqn{version}.pth"
 
 # Ensure SavePoints folder exists
@@ -749,8 +735,6 @@ controller = CombinedController(
 
 episodes = 1000
 
-
-
 if __name__ == "__main__":
 
     os.makedirs("Logs", exist_ok=True)
@@ -776,14 +760,18 @@ if __name__ == "__main__":
 
         for _ in range(env.max_steps):
 
-            # each agent picks a movement action from the shared network
-            actions = [controller.pick_move(i, obs_list[i])
-                       for i in range(env.num_agents)]
+            actions = []
+            for i in range(env.num_agents):
+                if i == env._src_idx or i == env._dst_idx:
+                    actions.append(4)
+                else:
+                    actions.append(controller.pick_move(i, obs_list[i]))
 
             next_obs_list, rewards, terminated, truncated, info = env.step(actions)
 
-            # store movement transition and train movement head
             for i in range(env.num_agents):
+                if i == env._src_idx or i == env._dst_idx:
+                    continue
                 controller.give_move_reward(i, rewards[i], next_obs_list[i])
                 ep_reward += rewards[i]
 
@@ -807,11 +795,6 @@ if __name__ == "__main__":
 
         if env.total_delivered > 0:
             total_successes += 1
-
-
-
-
-
 
         _total_pkts = env.total_delivered + env.total_dropped
         _csv_writer.writerow({
@@ -843,10 +826,10 @@ if __name__ == "__main__":
                 f"RTT={avg_rtt:.2f} | LinkBreaks={env.link_breaks} | "
                 f"SuccessRate={success_rate:.2f}"
             )
-            # save_checkpoint(
-            #     policy_net, target_net, optimizer,
-            #     episode + 1, controller.epsilon, reward_history, save_path,
-            # )
+            save_checkpoint(
+                policy_net, target_net, optimizer,
+                episode + 1, controller.epsilon, reward_history, save_path,
+            )
 
     _csv_file.close()
 
