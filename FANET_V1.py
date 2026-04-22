@@ -264,7 +264,7 @@ class GridWorldEnv(gym.Env):
             pos = np.random.randint(0, self.size, size=2)
             key = tuple(pos)
             dist = np.linalg.norm(pos - self._agent_locations[0])
-            if not obstacle_mask[pos[0], pos[1]] and key not in occupied and dist >= self.size // 2:
+            if not obstacle_mask[pos[0], pos[1]] and key not in occupied and dist >= self.size // 4:
                 occupied.add(key)
                 self._agent_locations.append(pos.copy())
                 break
@@ -317,6 +317,10 @@ class GridWorldEnv(gym.Env):
             if i == self._src_idx or i == self._dst_idx:
                 continue
 
+            # 🔧 CHANGE: penalize hovering
+            if action == 4:
+                rewards[i] -= 0.1
+
             direction = self._action_to_direction[action]
             new_position = np.clip(self._agent_locations[i] + direction, 0, self.size - 1)
 
@@ -332,11 +336,14 @@ class GridWorldEnv(gym.Env):
         for j in range(self.num_agents):
             if j == self._src_idx or j == self._dst_idx:
                 continue
+
             pos = self._agent_locations[j]
             d_to_src = np.linalg.norm(pos - src_pos)
             d_to_dst = np.linalg.norm(pos - dst_pos)
-            if d_to_src + d_to_dst < full_dist * 1.3:
-                rewards[j] += 0.2      # was rewards[i] — wrong agent
+
+            # continuous progress reward
+            progress = (full_dist - (d_to_src + d_to_dst)) / (full_dist + 1e-6)
+            rewards[j] += progress * 2.0
 
         # connectivity rewards
         for i in range(self.num_agents):
@@ -350,8 +357,7 @@ class GridWorldEnv(gym.Env):
             new_links = curr_neighbors - prev_neighbors[i]
             if len(curr_neighbors) == 0:
                 rewards[i] += REWARD_ISOLATED
-            elif len(new_links) > 0:
-                rewards[i] += REWARD_CONNECTED * len(new_links)
+            rewards[i] += 0.3 * len(curr_neighbors)
 
         self.current_step += 1
         truncated = self.current_step >= self.max_steps
@@ -366,13 +372,15 @@ class GridWorldEnv(gym.Env):
         self.seq_nums[src_idx] += 1
         self.total_sent += 1
 
-        obs      = self._get_obs(src_idx)
+        obs = self._get_obs(src_idx)
         next_hop = controller.pick_next_hop(src_idx, self.get_neighbors(src_idx), obs)
+
         if next_hop is not None:
             self.send_queues[src_idx].append((pkt, next_hop))
         else:
             self.total_dropped += 1
-            controller.give_route_reward(src_idx, REWARD_DROP, done=True)
+            next_obs = self._get_obs(src_idx)
+            controller.give_route_reward(src_idx, REWARD_DROP, next_obs, done=True)
 
     def transmit(self):
         for i in range(self.num_agents):
@@ -399,42 +407,81 @@ class GridWorldEnv(gym.Env):
     def process_received(self, controller):
         for i in range(self.num_agents):
             new_packets = []
+
             for pkt in self.recv_queues[i]:
 
+                # DESTINATION REACHED
                 if pkt.dst_idx == i:
+
                     if not pkt.is_ack:
-                        # destination reached — send ACK back
-                        ack        = Packet(i, pkt.src_idx, pkt.seq, self.current_step)
+                        # Send ACK back
+                        ack = Packet(i, pkt.src_idx, pkt.seq, self.current_step)
                         ack.is_ack = True
-                        obs        = self._get_obs(i)
-                        next_hop   = controller.pick_next_hop(i, self.get_neighbors(i), obs)
+
+                        obs = self._get_obs(i)
+                        next_hop = controller.pick_next_hop(i, self.get_neighbors(i), obs)
+
                         if next_hop is not None:
-                            self.send_queues[i].append((ack, next_hop))
+                            new_packets.append((ack, next_hop))
+                            controller.give_route_reward(i, REWARD_HOP, obs, done=False)
+                        else:
+                            self.total_dropped += 1
+                            controller.give_route_reward(i, REWARD_DROP, obs, done=True)
+
                     else:
-                        # ACK received by original sender
+                        # ACK ARRIVED → SUCCESS
                         src = pkt.dst_idx
+
                         if pkt.seq in self.unacked[src]:
+
+                            for j in range(self.num_agents):
+                                if j != self._src_idx and j != self._dst_idx:
+                                    next_obs_j = self._get_obs(j)
+                                    controller.give_move_reward(j, REWARD_DELIVERY, next_obs_j, done=True)
+
                             rtt = self.current_step - self.unacked[src][pkt.seq][1]
                             self.rtts.append(rtt)
+
                             self.total_delivered += 1
-                            controller.give_route_reward(src, REWARD_DELIVERY, done=True)
+
+                            obs = self._get_obs(i)
+                            controller.give_route_reward(i, REWARD_DELIVERY, obs, done=True)
+
                             del self.unacked[src][pkt.seq]
+
+                # FORWARDING
                 else:
+
+                    # LOOP DETECTED
                     if i in pkt.visited:
                         self.total_dropped += 1
-                        controller.give_route_reward(i, REWARD_DROP, done=True)
+
+                        obs = self._get_obs(i)
+                        controller.give_route_reward(i, REWARD_DROP, obs, done=True)
+
+                        for j in range(self.num_agents):
+                            if j != self._src_idx and j != self._dst_idx:
+                                next_obs_j = self._get_obs(j)
+                                controller.give_move_reward(j, REWARD_DROP, next_obs_j, done=True)
+
                         continue
 
                     pkt.visited.add(i)
                     pkt.hops += 1
-                    obs      = self._get_obs(i)
+
+                    obs = self._get_obs(i)
                     next_hop = controller.pick_next_hop(i, self.get_neighbors(i), obs)
+
                     if next_hop is not None:
                         new_packets.append((pkt, next_hop))
-                        controller.give_route_reward(i, REWARD_HOP, done=False)
+
+                        # GOOD HOP (NOT TERMINAL)
+                        controller.give_route_reward(i, REWARD_HOP, obs, done=False)
+
                     else:
+                        # DEAD END
                         self.total_dropped += 1
-                        controller.give_route_reward(i, REWARD_DROP, done=True)
+                        controller.give_route_reward(i, REWARD_DROP, obs, done=True)
 
             self.recv_queues[i] = []
             self.send_queues[i].extend(new_packets)
@@ -566,7 +613,7 @@ class CombinedController:
                  move_buffer, route_buffer,
                  epsilon, device,
                  gamma=0.99, batch_size=64,
-                 epsilon_min=0.05, epsilon_decay=0.995,
+                 epsilon_min=0.1, epsilon_decay=0.999,
                  target_update=10):
 
         self.policy = policy_net
@@ -620,11 +667,13 @@ class CombinedController:
         self.route_last[agent_idx] = (obs, action, neighbors)
         return neighbors[action]
 
-    def give_route_reward(self, agent_idx, reward_val, done=False):
+    def give_route_reward(self, agent_idx, reward_val, next_obs, done=False):
         if agent_idx not in self.route_last:
             return
+
         obs, action, _ = self.route_last.pop(agent_idx)
-        self.route_buffer.push(obs, action, reward_val, obs, float(done))
+        self.route_buffer.push(obs, action, reward_val, next_obs, float(done))
+
         self._train_route()
 
     def _train_move(self):
@@ -673,7 +722,7 @@ class CombinedController:
 
 
 dataset = EnvironmentDataset(20)
-env = GridWorldEnv(dataset, num_agents=5, comm_range=4)
+env = GridWorldEnv(dataset, num_agents=5, comm_range=6)
 
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -692,8 +741,8 @@ route_buffer = ReplayBuffer(10000)
 gamma = 0.99
 batch_size = 64
 epsilon = 1.0
-epsilon_decay = 0.995
-epsilon_min = 0.05
+epsilon_decay = 0.999
+epsilon_min = 0.1
 target_update = 10
 
 start_episode = 0
