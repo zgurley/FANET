@@ -1,22 +1,19 @@
+import csv
+import json
 import os
 import random
+import time
 from collections import deque
 
 import gymnasium as gym
+import matplotlib.animation as animation
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 from gymnasium import spaces
-
-import matplotlib.pyplot as plt
-import matplotlib.animation as animation
-
-import csv
-import json
-import time
-
 
 REWARD_DELIVERY = 10
 REWARD_DROP = -2
@@ -643,6 +640,7 @@ class CombinedController:
     def __init__(self, policy_net, target_net, optimizer,
                  move_buffer, route_buffer,
                  epsilon, device,
+                 src_idx, dst_idx,
                  gamma=0.99, batch_size=64,
                  epsilon_min=0.1, epsilon_decay=0.999,
                  target_update=10):
@@ -660,11 +658,17 @@ class CombinedController:
         self.epsilon_decay = epsilon_decay
         self.target_update = target_update
         self.steps = 0
+        self.src_idx = src_idx
+        self.dst_idx = dst_idx
 
         self.move_last  = {}
         self.route_last = {}
 
     def pick_move(self, agent_idx, obs):
+
+        if agent_idx == self.src_idx or agent_idx == self.dst_idx:
+            return 4  # hover for endpoints
+
         if random.random() < self.epsilon:
             action = random.randint(0, MOVEMENT_ACTIONS - 1)
         else:
@@ -687,6 +691,8 @@ class CombinedController:
         if not neighbors:
             return None
 
+
+        is_endpoint = (agent_idx == self._src_idx or agent_idx == self._dst_idx)
         if random.random() < self.epsilon:
             action = random.randint(0, len(neighbors) - 1)
         else:
@@ -694,8 +700,8 @@ class CombinedController:
                 _, route_q = self.policy(
                     torch.FloatTensor(obs).unsqueeze(0).to(self.device))
                 action = route_q[0, :len(neighbors)].argmax().item()
-
-        self.route_last[agent_idx] = (obs, action, neighbors)
+        if not is_endpoint:
+            self.route_last[agent_idx] = (obs, action, neighbors)
         return neighbors[action]
 
     def give_route_reward(self, agent_idx, reward_val, next_obs, done=False):
@@ -811,6 +817,8 @@ controller = CombinedController(
     gamma = gamma, batch_size = batch_size,
     epsilon_min = epsilon_min, epsilon_decay = epsilon_decay,
     target_update = target_update,
+    src_idx = env._src_idx,
+    dst_idx = env._dst_idx,
 )
 
 episodes = 1000
@@ -834,6 +842,8 @@ if __name__ == "__main__":
     for episode in range(start_episode, episodes):
         obs_list, _ = env.reset()
         ep_reward = 0.0
+        controller.src_idx = env._src_idx
+        controller.dst_idx = env._dst_idx
 
         # send the first packet at the start of the episode
         env.send_packet(env._src_idx, env._dst_idx, controller)
@@ -846,6 +856,7 @@ if __name__ == "__main__":
                     actions.append(4)
                 else:
                     actions.append(controller.pick_move(i, obs_list[i]))
+                    controller.give_move_reward(i, rewards[i], next_obs_list[i])
 
             next_obs_list, rewards, terminated, truncated, info = env.step(actions)
 
@@ -935,7 +946,7 @@ if __name__ == "__main__":
         rec_links     = []   # list of edge-lists  [(i,j), ...]
         rec_hud       = []   # list of HUD strings
 
-        for _ in range(env.max_steps):
+        for step in range(env.max_steps):
 
             pos_snapshot = np.array(
                 [loc.copy() for loc in env._agent_locations], dtype=np.int32)
