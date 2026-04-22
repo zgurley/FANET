@@ -145,6 +145,20 @@ class GridWorldEnv(gym.Env):
     def get_neighbors(self, agent_idx):
         return [j for j in range(self.num_agents)
                 if j != agent_idx and self.link(agent_idx, j)]
+    
+    def is_connected(self):
+        visited = set()
+        stack = [self._src_idx]
+
+        while stack:
+            node = stack.pop()
+            if node == self._dst_idx:
+                return True
+            for n in self.get_neighbors(node):
+                if n not in visited:
+                    visited.add(n)
+                    stack.append(n)
+        return False
 
 
     # def _get_obs(self):
@@ -322,6 +336,13 @@ class GridWorldEnv(gym.Env):
 
         rewards = [0.0] * self.num_agents
 
+
+        if self.is_connected():
+            for j in range(self.num_agents):
+                if j != self._src_idx and j != self._dst_idx:
+                    rewards[j] += 2.0
+
+
         self._prev_locations = [loc.copy() for loc in self._agent_locations]
 
         for i, action in enumerate(actions):
@@ -387,6 +408,9 @@ class GridWorldEnv(gym.Env):
             if relay_neighbors:
                 # baseline connectivity reward (scaled back from 0.3 * N)
                 rewards[i] += 0.2 * len(relay_neighbors)
+
+            if not connected_to_src and not connected_to_dst:
+                rewards[i] -= 0.3
         self.current_step += 1
         truncated = self.current_step >= self.max_steps
         terminated = [False] * self.num_agents
@@ -550,18 +574,16 @@ class Combined_QNetwork(nn.Module):
         super().__init__()
 
         self.conv = nn.Sequential(
-            nn.Conv2d(6, 16, kernel_size=3, padding=1),
+            nn.Conv2d(6, 16, 3, padding=1),
             nn.ReLU(),
-
-            nn.Conv2d(16, 32, kernel_size=3, padding=1),
-            nn.ReLU()
+            nn.Conv2d(16, 32, 3, padding=1),
+            nn.ReLU(),
+            nn.AdaptiveAvgPool2d(1)
         )
 
-        self.flatten_size = 32 * window_size * window_size
-
         self.shared_fc = nn.Sequential(
-            nn.Linear(self.flatten_size, 128),
-            nn.ReLU(),
+            nn.Linear(32, 128),
+            nn.ReLU()
         )
 
         self.movement_head = nn.Linear(128, MOVEMENT_ACTIONS)
@@ -642,7 +664,7 @@ class CombinedController:
                  epsilon, device,
                  src_idx, dst_idx,
                  gamma=0.99, batch_size=64,
-                 epsilon_min=0.1, epsilon_decay=0.999,
+                 epsilon_min=0.05, epsilon_decay=0.9995,
                  target_update=10):
 
         self.policy = policy_net
@@ -699,7 +721,11 @@ class CombinedController:
             with torch.no_grad():
                 _, route_q = self.policy(
                     torch.FloatTensor(obs).unsqueeze(0).to(self.device))
-                action = route_q[0, :len(neighbors)].argmax().item()
+                q_vals = route_q[0]
+                mask = torch.full_like(q_vals, -1e9)
+                mask[:len(neighbors)] = 0
+                q_vals = q_vals + mask
+                action = q_vals.argmax().item()
         if not is_endpoint:
             self.route_last[agent_idx] = (obs, action, neighbors)
         return neighbors[action]
@@ -772,15 +798,15 @@ target_net = Combined_QNetwork(env.window_size).to(device)
 target_net.load_state_dict(policy_net.state_dict())
 
 optimizer = optim.Adam(policy_net.parameters(), lr=1e-3)
-move_buffer  = ReplayBuffer(10000)
-route_buffer = ReplayBuffer(10000)
+move_buffer  = ReplayBuffer(5000)
+route_buffer = ReplayBuffer(5000)
 
 gamma = 0.99
 batch_size = 64
 epsilon = 1.0
-epsilon_decay = 0.999
-epsilon_min = 0.1
-target_update = 10
+epsilon_decay = 0.9995
+epsilon_min = 0.05
+target_update = 200
 
 start_episode = 0
 reward_history = []
@@ -856,7 +882,7 @@ if __name__ == "__main__":
                     actions.append(4)
                 else:
                     actions.append(controller.pick_move(i, obs_list[i]))
-                    controller.give_move_reward(i, rewards[i], next_obs_list[i])
+                    #controller.give_move_reward(i, rewards[i], next_obs_list[i])
 
             next_obs_list, rewards, terminated, truncated, info = env.step(actions)
 
