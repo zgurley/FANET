@@ -1,2 +1,4 @@
 episode,epsilon,avg_reward_100,ep_reward,psr,avg_rtt,link_breaks,link_formations,total_delivered,total_dropped,total_sent,success
-1,0.999,-104.969,-104.969,0.0,0.0,24,26,0,247,114,0
+1,0.999,97.493,97.493,0.0,0.0,24,27,0,149,33,0
+2,0.998,-24.4099,-146.3127,0.0,0.0,23,23,0,305,167,0
+3,0.997,-5.9413,30.9957,0.0155,9.5,67,70,2,127,46,1
