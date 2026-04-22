@@ -17,18 +17,15 @@ import csv
 import json
 import time
 
-
 REWARD_DELIVERY = 10
 REWARD_DROP = -2
 REWARD_CONNECTED = 2
-REWARD_ISOLATED = -0.5
-REWARD_HOP = +0.5
+REWARD_ISOLATED = -2
+REWARD_HOP = -.01
 
 MAX_NEIGHBORS = 5
 MOVEMENT_ACTIONS = 5
 ROUTING_ACTIONS = MAX_NEIGHBORS
-
-
 
 class EnvironmentDataset:
 
@@ -69,7 +66,7 @@ class Packet:
 
 class GridWorldEnv(gym.Env):
 
-    def __init__(self, dataset,num_agents = 5, comm_range = 3, R = 3, max_steps = 200, render_mode=None):
+    def __init__(self, dataset, num_relays=3, comm_range=6, R=3, max_steps=200, render_mode=None):  # CHANGE: num_agents → num_relays
         super().__init__()
 
         self.dataset = dataset
@@ -80,27 +77,27 @@ class GridWorldEnv(gym.Env):
 
         self.max_steps = max_steps
 
-        self.num_agents = num_agents
+        self.num_relays = num_relays
+        self.num_agents = num_relays + 2   
+        self.RELAYS = list(range(2, self.num_agents))
         self.comm_range = comm_range
-        self.render_mode  = render_mode
+        self.render_mode = render_mode
 
         self._action_to_direction = {
-            0: np.array([-1,  0]),  # up
-            1: np.array([ 1,  0]),  # down
-            2: np.array([ 0, -1]),  # left
-            3: np.array([ 0,  1]),  # right
-            4: np.array([ 0,  0]),  # hover
+            0: np.array([-1,  0]),
+            1: np.array([ 1,  0]),
+            2: np.array([ 0, -1]),
+            3: np.array([ 0,  1]),
+            4: np.array([ 0,  0]),
         }
 
         self.observation_space = spaces.Box(
-            low = 0.0,
-            high = 1.0,
-            shape = (4, self.window_size, self.window_size),
-            dtype = np.float32
+            low=0.0,
+            high=1.0,
+            shape=(4, self.window_size, self.window_size),
+            dtype=np.float32
         )
 
-
-        # Rendering
         self._fig = None
         self._ax  = None
         self._im  = None
@@ -116,19 +113,19 @@ class GridWorldEnv(gym.Env):
         self.rtts = []
 
         self.send_queues = []
-        for _ in range(num_agents):
+        for _ in range(self.num_agents):
             self.send_queues.append([])
 
         self.recv_queues = []
-        for _ in range(num_agents):
+        for _ in range(self.num_agents):
             self.recv_queues.append([])
 
         self.unacked = []
-        for _ in range(num_agents):
+        for _ in range(self.num_agents):
             self.unacked.append({})
 
         self.seq_nums = []
-        for _ in range(num_agents):
+        for _ in range(self.num_agents):
             self.seq_nums.append(0)
 
         self.in_flight = []
@@ -141,40 +138,6 @@ class GridWorldEnv(gym.Env):
     def get_neighbors(self, agent_idx):
         return [j for j in range(self.num_agents)
                 if j != agent_idx and self.link(agent_idx, j)]
-
-
-    # def _get_obs(self):
-
-    #     obs = np.zeros((3, self.window_size, self.window_size), dtype=np.float32)
-    #     ax, ay = self._agent_location
-
-    #     for dx in range(-self.R, self.R + 1):
-    #         for dy in range(-self.R, self.R + 1):
-
-    #             gx = ax + dx
-    #             gy = ay + dy
-
-    #             wx = dx + self.R
-    #             wy = dy + self.R
-
-    #             # Treat out-of-bounds as wall
-    #             if gx < 0 or gx >= self.size or gy < 0 or gy >= self.size:
-    #                 obs[0, wx, wy] = 1.0
-    #                 continue
-
-    #             # Obstacles
-    #             if self._obstacle_mask[gx, gy]:
-    #                 obs[0, wx, wy] = 1.0
-
-    #             # Agent
-    #             if gx == ax and gy == ay:
-    #                 obs[1, wx, wy] = 1.0
-
-    #             # Target
-    #             if gx == self._target_location[0] and gy == self._target_location[1]:
-    #                 obs[2, wx, wy] = 1.0
-
-    #     return obs
 
     def _get_obs(self, agent_idx):
         obs = np.zeros((4, self.window_size, self.window_size), dtype=np.float32)
@@ -228,20 +191,6 @@ class GridWorldEnv(gym.Env):
             "dropped": self.total_dropped,
         }
 
-
-    # def reset(self, seed=None, options=None):
-    #     super().reset(seed=seed)
-
-    #     # O(1) sampling
-    #     obstacle_mask, agent_pos, target_pos = self.dataset.sample()
-
-    #     self._obstacle_mask = obstacle_mask
-    #     self._agent_location = agent_pos.copy()
-    #     self._target_location = target_pos.copy()
-    #     self.current_step = 0
-
-    #     return self._get_obs(), self._get_info()
-
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
 
@@ -251,6 +200,7 @@ class GridWorldEnv(gym.Env):
         self._agent_locations = []
         occupied = set()
 
+        # place src
         while True:
             pos = np.random.randint(0, self.size, size=2)
             key = tuple(pos)
@@ -259,7 +209,7 @@ class GridWorldEnv(gym.Env):
                 self._agent_locations.append(pos.copy())
                 break
 
-        # place dst randomly, must be at least half the grid away from src
+        # place dst, must be far enough from src
         while True:
             pos = np.random.randint(0, self.size, size=2)
             key = tuple(pos)
@@ -269,10 +219,12 @@ class GridWorldEnv(gym.Env):
                 self._agent_locations.append(pos.copy())
                 break
 
-        for _ in range(self.num_agents - 2):
+        mid = (self._agent_locations[0] + self._agent_locations[1]) / 2.0
+        for _ in range(self.num_relays):
             while True:
-                pos = np.random.randint(0, self.size, size=2)
-                key = tuple(pos)
+                noise = np.random.randint(-5, 6, size=2)
+                pos   = np.clip(mid.astype(int) + noise, 0, self.size - 1)
+                key   = tuple(pos)
                 if not obstacle_mask[pos[0], pos[1]] and key not in occupied:
                     occupied.add(key)
                     self._agent_locations.append(pos.copy())
@@ -313,9 +265,9 @@ class GridWorldEnv(gym.Env):
 
         rewards = [0.0] * self.num_agents
 
-        for i, action in enumerate(actions):
-            if i == self._src_idx or i == self._dst_idx:
-                continue
+        # CHANGE: loop over RELAYS directly, no skip check needed
+        for i in self.RELAYS:
+            action = actions[i]
 
             direction = self._action_to_direction[action]
             new_position = np.clip(self._agent_locations[i] + direction, 0, self.size - 1)
@@ -323,35 +275,28 @@ class GridWorldEnv(gym.Env):
             if not self._obstacle_mask[new_position[0], new_position[1]]:
                 self._agent_locations[i] = new_position
 
+            if action == 4:
+                rewards[i] -= 0.05
 
-        # positioning reward — outside the action loop
-        src_pos = self._agent_locations[self._src_idx]
-        dst_pos = self._agent_locations[self._dst_idx]
-        full_dist = np.linalg.norm(dst_pos - src_pos)
-
-        for j in range(self.num_agents):
-            if j == self._src_idx or j == self._dst_idx:
-                continue
-            pos = self._agent_locations[j]
-            d_to_src = np.linalg.norm(pos - src_pos)
-            d_to_dst = np.linalg.norm(pos - dst_pos)
-            if d_to_src + d_to_dst < full_dist * 1.3:
-                rewards[j] += 0.2      # was rewards[i] — wrong agent
-
-        # connectivity rewards
-        for i in range(self.num_agents):
-            if i == self._src_idx or i == self._dst_idx:
-                continue
-
+        for i in self.RELAYS:
             curr_neighbors = set(self.get_neighbors(i))
-            self.link_breaks += len(prev_neighbors[i] - curr_neighbors)
+            self.link_breaks     += len(prev_neighbors[i] - curr_neighbors)
             self.link_formations += len(curr_neighbors - prev_neighbors[i])
 
-            new_links = curr_neighbors - prev_neighbors[i]
+            # reward for being connected to BOTH sides of the chain
+            connected_to_src_side = any(
+                self.link(i, j) for j in [self._src_idx] + self.RELAYS if j != i
+            )
+            connected_to_dst_side = any(
+                self.link(i, j) for j in [self._dst_idx] + self.RELAYS if j != i
+            )
+
             if len(curr_neighbors) == 0:
                 rewards[i] += REWARD_ISOLATED
-            elif len(new_links) > 0:
-                rewards[i] += REWARD_CONNECTED * len(new_links)
+            elif connected_to_src_side and connected_to_dst_side:
+                rewards[i] += 1.0   # bridging reward — connects both sides
+            elif connected_to_src_side or connected_to_dst_side:
+                rewards[i] += 0.3   # partial credit for one side
 
         self.current_step += 1
         truncated = self.current_step >= self.max_steps
@@ -673,7 +618,7 @@ class CombinedController:
 
 
 dataset = EnvironmentDataset(20)
-env = GridWorldEnv(dataset, num_agents=5, comm_range=4)
+env = GridWorldEnv(dataset, num_relays=3, comm_range=6)
 
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -692,14 +637,14 @@ route_buffer = ReplayBuffer(10000)
 gamma = 0.99
 batch_size = 64
 epsilon = 1.0
-epsilon_decay = 0.995
+epsilon_decay = 0.9985
 epsilon_min = 0.05
 target_update = 10
 
 start_episode = 0
 reward_history = []
 
-version = 1
+version = 3
 save_path = f"gridworld_multi_dqn{version}.pth"
 
 # Ensure SavePoints folder exists
@@ -733,7 +678,7 @@ controller = CombinedController(
     target_update = target_update,
 )
 
-episodes = 1000
+episodes = 1
 
 if __name__ == "__main__":
 
@@ -760,18 +705,13 @@ if __name__ == "__main__":
 
         for _ in range(env.max_steps):
 
-            actions = []
-            for i in range(env.num_agents):
-                if i == env._src_idx or i == env._dst_idx:
-                    actions.append(4)
-                else:
-                    actions.append(controller.pick_move(i, obs_list[i]))
+            actions = [4, 4]
+            for i in env.RELAYS:
+                actions.append(controller.pick_move(i, obs_list[i]))
 
             next_obs_list, rewards, terminated, truncated, info = env.step(actions)
 
-            for i in range(env.num_agents):
-                if i == env._src_idx or i == env._dst_idx:
-                    continue
+            for i in env.RELAYS:
                 controller.give_move_reward(i, rewards[i], next_obs_list[i])
                 ep_reward += rewards[i]
 
