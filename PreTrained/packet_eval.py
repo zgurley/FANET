@@ -521,7 +521,7 @@ class PacketSim:
                 r = node_pos(receiver, dp, src_pos, dst_pos)
                 dist  = np.linalg.norm(s.astype(float) - r.astype(float))
                 if dist <= self.comm_range:
-                    delay = max(3, int(np.ceil(dist / 2.0)))
+                    delay = max(1, int(np.ceil(dist / 2.0)))
                     # store sender so visualiser knows where packet came from
                     self.in_flight.append((pkt, receiver, step + delay, n, delay))
                 else:
@@ -618,8 +618,8 @@ class PacketSim:
 
 # ── MAIN EVALUATION ───────────────────────────────────────────────────────────
 def run_packet_eval(
-    model_path   = "fanet_ppo_random2_final",
-    out_file     = "Logs/replay_packet_eval.npz",
+    model_path   = "fanet_ppo_dynamic_final",
+    out_file     = "Logs/replay_packet_eval_dynamic.npz",
     num_episodes = 1,
     max_steps    = 200,
     send_every   = 10,
@@ -755,8 +755,8 @@ def run_packet_eval(
 
 if __name__ == "__main__":
     run_packet_eval(
-        model_path   = "fanet_ppo_random2_final",
-        out_file     = "Logs/replay_packet_eval.npz",
+        model_path   = "fanet_ppo_dynamic_final",
+        out_file     = "Logs/replay_packet_eval_dynamic.npz",
         num_episodes = 5,
         max_steps    = 200,
         send_every   = 10,

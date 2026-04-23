@@ -35,15 +35,15 @@ def load_replay(path: str):
     }
 
     # Optional fields (safe handling)
-    if "src" in data:
-        replay["src"] = np.array(data["src"])
+    if "src_idx" in data:
+        replay["src_idx"] = int(data["src_idx"])
     else:
-        replay["src"] = np.array([0, 0])
+        replay["src_idx"] = int(data["num_agents"]) - 2
 
-    if "dst" in data:
-        replay["dst"] = np.array(data["dst"])
+    if "dst_idx" in data:
+        replay["dst_idx"] = int(data["dst_idx"])
     else:
-        replay["dst"] = np.array([replay["grid_size"] - 1, replay["grid_size"] - 1])
+        replay["dst_idx"] = int(data["num_agents"]) - 1
 
     return replay
 
@@ -60,8 +60,11 @@ def draw_frame(ax, replay: dict, t: int):
     links     = replay["links"][t]
     hud_text  = replay["hud"][t]
 
-    src = replay["src"]
-    dst = replay["dst"]
+    src_idx = replay.get("src_idx", num_agents - 2)
+    dst_idx = replay.get("dst_idx", num_agents - 1)
+
+    src = positions[src_idx]
+    dst = positions[dst_idx]
 
     ax.cla()
     ax.set_facecolor(BG_COLOUR)
@@ -181,7 +184,7 @@ def save_gif(replay: dict, out_path="episode.gif", fps=8):
 # MAIN
 # -----------------------------
 if __name__ == "__main__":
-    replay_path = sys.argv[1] if len(sys.argv) > 1 else "Logs/replay_packet_eval.npz"
+    replay_path = sys.argv[1] if len(sys.argv) > 1 else "Logs/replay_loaded_dynamic.npz"
 
     print(f"Loading replay: {replay_path}")
     replay = load_replay(replay_path)

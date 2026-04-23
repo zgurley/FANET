@@ -39,12 +39,12 @@ class TrainingLogger(BaseCallback):
                     )
 
                     self.model.save(
-                        f"{self.save_folder}/fanet_ppo_random_ep{self.episode_count}"
+                        f"{self.save_folder}/fanet_ppo_dynamic_ep{self.episode_count}"
                     )
 
                     torch.save(
                         self.model.policy.state_dict(),
-                        f"{self.save_folder}/fanet_ppo_random_ep{self.episode_count}.pth"
+                        f"{self.save_folder}/fanet_ppo_dynamic_ep{self.episode_count}.pth"
                     )
 
                     print("Checkpoint saved.")
@@ -58,7 +58,7 @@ env = FANETEnv()
 check_env(env)
 env = Monitor(env)
 
-model_path = "fanet_ppo_random2_final"
+model_path = "fanet_ppo_dynamic_final"
 
 if os.path.exists(model_path + ".zip"):
     print(f"Loading existing model from {model_path}")
@@ -76,7 +76,7 @@ else:
     )
 
 model.learn(
-    total_timesteps=200000,
+    total_timesteps=400000,
     callback=TrainingLogger(),
     reset_num_timesteps=False
 )
@@ -86,7 +86,7 @@ model.learn(
 #     callback=TrainingLogger()
 # )
 
-model.save("fanet_ppo_random2_final")
-torch.save(model.policy.state_dict(), "fanet_ppo_random2_final.pth")
+model.save("fanet_ppo_dynamic_final")
+torch.save(model.policy.state_dict(), "fanet_ppo_dynamic_final.pth")
 
 print("Training complete.")
