@@ -1,5 +1,5 @@
 {
-  "total_episodes": -1699,
-  "total_successes": 0,
-  "mean_ep_reward": 619.1903
+  "total_episodes": 1000,
+  "total_successes": 795,
+  "mean_ep_reward": 137.6411
 }
