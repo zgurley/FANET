@@ -4,7 +4,7 @@ import os
 from fanet_env import FANETEnv
 
 
-def run_and_record(model_path="fanet_ppo_dynamic_final", out_file="Logs/replay_loaded_dynamic.npz"):
+def run_and_record(model_path="fanet_ppo_dynamic2_final", out_file="Logs/replay_loaded_dynamic2.npz"):
 
     os.makedirs("Logs", exist_ok=True)
 

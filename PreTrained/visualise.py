@@ -184,7 +184,7 @@ def save_gif(replay: dict, out_path="episode.gif", fps=8):
 # MAIN
 # -----------------------------
 if __name__ == "__main__":
-    replay_path = sys.argv[1] if len(sys.argv) > 1 else "Logs/replay_loaded_dynamic.npz"
+    replay_path = sys.argv[1] if len(sys.argv) > 1 else "Logs/replay_packet_eval_dynamic2.npz"
 
     print(f"Loading replay: {replay_path}")
     replay = load_replay(replay_path)
