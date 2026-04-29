@@ -13,10 +13,14 @@ from gymnasium import spaces
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
 
+import sys
 import csv
 import json
 import time
 
+random.seed(0)
+np.random.seed(0)
+torch.manual_seed(0)
 
 REWARD_DELIVERY = 10
 REWARD_DROP = -2
@@ -28,7 +32,36 @@ MAX_NEIGHBORS = 5
 MOVEMENT_ACTIONS = 5
 ROUTING_ACTIONS = MAX_NEIGHBORS
 
-
+RUN_PRESETS = {
+    "randmove_randroute": {
+        "run_name": "randmove_randroute",
+        "movement_mode": "random",
+        "routing_mode": "random",
+        "comm_range": 6,
+        "episodes": 10,
+    },
+    "randmove_greedy": {
+        "run_name": "randmove_greedy",
+        "movement_mode": "random",
+        "routing_mode": "greedy",
+        "comm_range": 6,
+        "episodes": 10,
+    },
+    "randmove_shortest": {
+        "run_name": "randmove_shortest",
+        "movement_mode": "random",
+        "routing_mode": "shortest_path",
+        "comm_range": 6,
+        "episodes": 10,
+    },
+    "rlmove_rlroute": {
+        "run_name": "rlmove_rlroute",
+        "movement_mode": "rl",
+        "routing_mode": "rl",
+        "comm_range": 6,
+        "episodes": 10,
+    },
+}
 
 class EnvironmentDataset:
 
@@ -69,7 +102,7 @@ class Packet:
 
 class GridWorldEnv(gym.Env):
 
-    def __init__(self, dataset,num_agents = 5, comm_range = 3, R = 3, max_steps = 200, render_mode=None):
+    def __init__(self, dataset, num_agents = 5, comm_range = 3, R = 3, max_steps = 200, render_mode=None, movement_mode="rl", routing_mode="rl",):
         super().__init__()
 
         self.dataset = dataset
@@ -83,6 +116,9 @@ class GridWorldEnv(gym.Env):
         self.num_agents = num_agents
         self.comm_range = comm_range
         self.render_mode  = render_mode
+
+        self.movement_mode = movement_mode
+        self.routing_mode = routing_mode
 
         self._action_to_direction = {
             0: np.array([-1,  0]),  # up
@@ -114,6 +150,10 @@ class GridWorldEnv(gym.Env):
         self.total_delivered = 0
         self.total_dropped = 0
         self.rtts = []
+
+        self.total_packets_created = 0
+        self.total_transmissions = 0
+        self.delivered_hops = []
 
         self.send_queues = []
         for _ in range(num_agents):
@@ -290,6 +330,10 @@ class GridWorldEnv(gym.Env):
         self.rtts = []
         self.in_flight = []
 
+        self.total_packets_created = 0
+        self.total_transmissions = 0
+        self.delivered_hops = []
+
         self.send_queues = []
         for _ in range(self.num_agents):
             self.send_queues.append([])
@@ -354,7 +398,6 @@ class GridWorldEnv(gym.Env):
             self.link_breaks += len(prev_neighbors[i] - curr_neighbors)
             self.link_formations += len(curr_neighbors - prev_neighbors[i])
 
-            new_links = curr_neighbors - prev_neighbors[i]
             if len(curr_neighbors) == 0:
                 rewards[i] += REWARD_ISOLATED
             rewards[i] += 0.3 * len(curr_neighbors)
@@ -366,21 +409,21 @@ class GridWorldEnv(gym.Env):
         return self._get_all_obs(), rewards, terminated, truncated, self._get_info()
     
 
-    def send_packet(self, src_idx, dst_idx, controller):
+    def send_packet(self, src_idx, dst_idx, controller=None):
         pkt = Packet(src_idx, dst_idx, self.seq_nums[src_idx], self.current_step)
         self.unacked[src_idx][pkt.seq] = (pkt, self.current_step, 0)
         self.seq_nums[src_idx] += 1
         self.total_sent += 1
 
-        obs = self._get_obs(src_idx)
-        next_hop = controller.pick_next_hop(src_idx, self.get_neighbors(src_idx), obs)
+        next_hop = self.select_next_hop(src_idx, pkt, controller)
 
         if next_hop is not None:
             self.send_queues[src_idx].append((pkt, next_hop))
         else:
             self.total_dropped += 1
-            next_obs = self._get_obs(src_idx)
-            controller.give_route_reward(src_idx, REWARD_DROP, next_obs, done=True)
+            if controller is not None and self.routing_mode == "rl":
+                next_obs = self._get_obs(src_idx)
+                controller.give_route_reward(src_idx, REWARD_DROP, next_obs, done=True)
 
     def transmit(self):
         for i in range(self.num_agents):
@@ -404,89 +447,87 @@ class GridWorldEnv(gym.Env):
         for d in delivered:
             self.in_flight.remove(d)
 
-    def process_received(self, controller):
+    def process_received(self, controller=None):
         for i in range(self.num_agents):
             new_packets = []
 
             for pkt in self.recv_queues[i]:
 
-                # DESTINATION REACHED
                 if pkt.dst_idx == i:
 
                     if not pkt.is_ack:
-                        # Send ACK back
                         ack = Packet(i, pkt.src_idx, pkt.seq, self.current_step)
                         ack.is_ack = True
 
-                        obs = self._get_obs(i)
-                        next_hop = controller.pick_next_hop(i, self.get_neighbors(i), obs)
+                        next_hop = self.select_next_hop(i, ack, controller)
 
                         if next_hop is not None:
                             new_packets.append((ack, next_hop))
-                            controller.give_route_reward(i, REWARD_HOP, obs, done=False)
+                            if controller is not None and self.routing_mode == "rl":
+                                next_obs = self._get_obs(i)
+                                controller.give_route_reward(i, REWARD_HOP, next_obs, done=False)
                         else:
                             self.total_dropped += 1
-                            controller.give_route_reward(i, REWARD_DROP, obs, done=True)
+                            if controller is not None and self.routing_mode == "rl":
+                                next_obs = self._get_obs(i)
+                                controller.give_route_reward(i, REWARD_DROP, next_obs, done=True)
 
                     else:
-                        # ACK ARRIVED → SUCCESS
                         src = pkt.dst_idx
 
                         if pkt.seq in self.unacked[src]:
-
-                            for j in range(self.num_agents):
-                                if j != self._src_idx and j != self._dst_idx:
-                                    next_obs_j = self._get_obs(j)
-                                    controller.give_move_reward(j, REWARD_DELIVERY, next_obs_j, done=True)
+                            if controller is not None and self.movement_mode == "rl":
+                                for j in range(self.num_agents):
+                                    if j != self._src_idx and j != self._dst_idx:
+                                        next_obs_j = self._get_obs(j)
+                                        controller.give_move_reward(j, REWARD_DELIVERY, next_obs_j, done=True)
 
                             rtt = self.current_step - self.unacked[src][pkt.seq][1]
                             self.rtts.append(rtt)
-
                             self.total_delivered += 1
 
-                            obs = self._get_obs(i)
-                            controller.give_route_reward(i, REWARD_DELIVERY, obs, done=True)
+                            if controller is not None and self.routing_mode == "rl":
+                                next_obs = self._get_obs(i)
+                                controller.give_route_reward(i, REWARD_DELIVERY, next_obs, done=True)
 
                             del self.unacked[src][pkt.seq]
 
-                # FORWARDING
                 else:
-
-                    # LOOP DETECTED
                     if i in pkt.visited:
                         self.total_dropped += 1
 
-                        obs = self._get_obs(i)
-                        controller.give_route_reward(i, REWARD_DROP, obs, done=True)
+                        if controller is not None and self.routing_mode == "rl":
+                            next_obs = self._get_obs(i)
+                            controller.give_route_reward(i, REWARD_DROP, next_obs, done=True)
 
-                        for j in range(self.num_agents):
-                            if j != self._src_idx and j != self._dst_idx:
-                                next_obs_j = self._get_obs(j)
-                                controller.give_move_reward(j, REWARD_DROP, next_obs_j, done=True)
+                        if controller is not None and self.movement_mode == "rl":
+                            for j in range(self.num_agents):
+                                if j != self._src_idx and j != self._dst_idx:
+                                    next_obs_j = self._get_obs(j)
+                                    controller.give_move_reward(j, REWARD_DROP, next_obs_j, done=True)
 
                         continue
 
                     pkt.visited.add(i)
                     pkt.hops += 1
 
-                    obs = self._get_obs(i)
-                    next_hop = controller.pick_next_hop(i, self.get_neighbors(i), obs)
+                    next_hop = self.select_next_hop(i, pkt, controller)
 
                     if next_hop is not None:
                         new_packets.append((pkt, next_hop))
-
-                        # GOOD HOP (NOT TERMINAL)
-                        controller.give_route_reward(i, REWARD_HOP, obs, done=False)
-
+                        if controller is not None and self.routing_mode == "rl":
+                            next_obs = self._get_obs(i)
+                            controller.give_route_reward(i, REWARD_HOP, next_obs, done=False)
                     else:
-                        # DEAD END
                         self.total_dropped += 1
-                        controller.give_route_reward(i, REWARD_DROP, obs, done=True)
+                        if controller is not None and self.routing_mode == "rl":
+                            next_obs = self._get_obs(i)
+                            controller.give_route_reward(i, REWARD_DROP, next_obs, done=True)
 
             self.recv_queues[i] = []
             self.send_queues[i].extend(new_packets)
 
-    def check_timeouts(self, controller, timeout=10, max_retries=3):
+    def check_timeouts(self, controller=None, timeout=10, max_retries=3):
         for i in range(self.num_agents):
             for seq in list(self.unacked[i].keys()):
                 pkt, send_time, retries = self.unacked[i][seq]
@@ -495,11 +536,18 @@ class GridWorldEnv(gym.Env):
                         self.total_dropped += 1
                         del self.unacked[i][seq]
                         continue
+
                     pkt.visited = {i}
-                    obs      = self._get_obs(i)
-                    next_hop = controller.pick_next_hop(i, self.get_neighbors(i), obs)
+                    next_hop = self.select_next_hop(i, pkt, controller)
+
                     if next_hop is not None:
                         self.send_queues[i].append((pkt, next_hop))
+                    else:
+                        self.total_dropped += 1
+                        if controller is not None and self.routing_mode == "rl":
+                            next_obs = self._get_obs(i)
+                            controller.give_route_reward(i, REWARD_DROP, next_obs, done=True)
+
                     self.unacked[i][seq] = (pkt, self.current_step, retries + 1)
 
 
@@ -515,6 +563,111 @@ class GridWorldEnv(gym.Env):
         print("\n".join(" ".join(row) for row in grid))
         print()
 
+    def random_movement_actions(self):
+        actions = []
+
+        for i in range(self.num_agents):
+            if i == self._src_idx or i == self._dst_idx:
+                actions.append(4)  # This ensures source and destination drones don't move, just like the step() method
+            else:
+                actions.append(np.random.randint(0, MOVEMENT_ACTIONS))
+
+        return actions
+
+    def select_movement_actions(self, obs_list, controller=None):
+        if self.movement_mode == "random":
+            return self.random_movement_actions()
+
+        if self.movement_mode == "rl":
+            if controller is None:
+                raise ValueError("RL movement requires a controller.")
+
+            actions = []
+            for i in range(self.num_agents):
+                if i == self._src_idx or i == self._dst_idx:
+                    actions.append(4)
+                else:
+                    actions.append(controller.pick_move(i, obs_list[i]))
+            return actions
+
+        raise ValueError(f"Unknown movement mode: {self.movement_mode}")
+
+    def get_valid_routing_neighbors(self, agent_idx, pkt):
+        return [
+            j for j in self.get_neighbors(agent_idx)
+            if j not in pkt.visited
+        ][:MAX_NEIGHBORS]
+
+
+    def random_next_hop(self, agent_idx, pkt):
+        neighbors = self.get_valid_routing_neighbors(agent_idx, pkt)
+        if not neighbors:
+            return None
+        return random.choice(neighbors)
+
+
+    def greedy_next_hop(self, agent_idx, pkt):
+        neighbors = self.get_valid_routing_neighbors(agent_idx, pkt)
+        if not neighbors:
+            return None
+
+        best = None
+        best_dist = float("inf")
+        for n in neighbors:
+            dist = np.linalg.norm(
+                self._agent_locations[n] - self._agent_locations[pkt.dst_idx]
+            )
+            if dist < best_dist:
+                best_dist = dist
+                best = n
+        return best
+
+
+    def shortest_path_next_hop(self, agent_idx, pkt):
+        queue = deque([(agent_idx, [])])
+        seen = {agent_idx}
+        blocked = set(pkt.visited)
+
+        while queue:
+            node, path = queue.popleft()
+            for neighbor in self.get_neighbors(node):
+                if neighbor in seen:
+                    continue
+                if neighbor in blocked and neighbor != pkt.dst_idx:
+                    continue
+
+                new_path = path + [neighbor]
+                if neighbor == pkt.dst_idx:
+                    return new_path[0]
+
+                seen.add(neighbor)
+                queue.append((neighbor, new_path))
+
+        return None
+
+
+    def select_next_hop(self, agent_idx, pkt, controller=None):
+        if self.routing_mode == "random":
+            return self.random_next_hop(agent_idx, pkt)
+
+        if self.routing_mode == "greedy":
+            return self.greedy_next_hop(agent_idx, pkt)
+
+        if self.routing_mode == "shortest_path":
+            return self.shortest_path_next_hop(agent_idx, pkt)
+
+        if self.routing_mode == "rl":
+            if controller is None:
+                raise ValueError("RL routing requires a controller.")
+
+            neighbors = self.get_valid_routing_neighbors(agent_idx, pkt)
+            if not neighbors:
+                return None
+
+            obs = self._get_obs(agent_idx)
+            return controller.pick_next_hop(agent_idx, neighbors, obs)
+
+        raise ValueError(f"Unknown routing mode: {self.routing_mode}")
 
 class Combined_QNetwork(nn.Module):
 
@@ -722,8 +875,28 @@ class CombinedController:
 
 
 dataset = EnvironmentDataset(20)
-env = GridWorldEnv(dataset, num_agents=5, comm_range=6)
+# env = GridWorldEnv(dataset, num_agents=5, comm_range=6, movement_mode="random", routing_mode="random")
+# env = GridWorldEnv(dataset, num_agents=5, comm_range=6, movement_mode="random", routing_mode="greedy")
+# env = GridWorldEnv(dataset, num_agents=5, comm_range=6, movement_mode="random", routing_mode="shortest_path")
+# env = GridWorldEnv(dataset, num_agents=5, comm_range=6, movement_mode="rl", routing_mode="rl")
+# RUN_CONFIG = {
+#     "run_name": "randmove_randroute",
+#     "movement_mode": "random",
+#     "routing_mode": "random",
+#     "comm_range": 6,
+#     "episodes": 1000,
+# }
+# RUN_CONFIG = RUN_PRESETS["randmove_randroute"]
+preset_name = sys.argv[1] if len(sys.argv) > 1 else "randmove_randroute"
+RUN_CONFIG = RUN_PRESETS[preset_name]
 
+env = GridWorldEnv(
+    dataset,
+    num_agents=5,
+    comm_range=RUN_CONFIG["comm_range"],
+    movement_mode=RUN_CONFIG["movement_mode"],
+    routing_mode=RUN_CONFIG["routing_mode"],
+)
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -748,8 +921,12 @@ target_update = 10
 start_episode = 0
 reward_history = []
 
-version = 1
-save_path = f"gridworld_multi_dqn{version}.pth"
+# run_name = "randmove_randroute"
+run_name = RUN_CONFIG["run_name"]
+save_path = f"{run_name}.pth"
+_log_path = f"Logs/{run_name}.csv"
+summary_path = f"Logs/{run_name}_summary.json"
+replay_path = f"Logs/{run_name}_replay.npz"
 
 # Ensure SavePoints folder exists
 os.makedirs("SavePoints", exist_ok=True)
@@ -782,12 +959,13 @@ controller = CombinedController(
     target_update = target_update,
 )
 
-episodes = 1000
+# episodes = 1000
+episodes = RUN_CONFIG["episodes"]
 
 if __name__ == "__main__":
 
     os.makedirs("Logs", exist_ok=True)
-    _log_path = f"Logs/metrics_v{version}.csv"
+    #_log_path = f"Logs/metrics_v{run_name}.csv"
     _csv_file  = open(_log_path, "w", newline="")
     _csv_writer = csv.DictWriter(_csv_file, fieldnames=[
         "episode", "epsilon", "avg_reward_100", "ep_reward",
@@ -803,43 +981,46 @@ if __name__ == "__main__":
     for episode in range(start_episode, episodes):
         obs_list, _ = env.reset()
         ep_reward = 0.0
+        movement_controller = controller if env.movement_mode == "rl" else None
+        routing_controller = controller if env.routing_mode == "rl" else None
 
         # send the first packet at the start of the episode
-        env.send_packet(env._src_idx, env._dst_idx, controller)
+        #env.send_packet(env._src_idx, env._dst_idx, controller)
+        env.send_packet(env._src_idx, env._dst_idx, routing_controller)
 
         for _ in range(env.max_steps):
 
-            actions = []
-            for i in range(env.num_agents):
-                if i == env._src_idx or i == env._dst_idx:
-                    actions.append(4)
-                else:
-                    actions.append(controller.pick_move(i, obs_list[i]))
+            actions = env.select_movement_actions(obs_list, movement_controller)
 
             next_obs_list, rewards, terminated, truncated, info = env.step(actions)
 
             for i in range(env.num_agents):
                 if i == env._src_idx or i == env._dst_idx:
                     continue
-                controller.give_move_reward(i, rewards[i], next_obs_list[i])
                 ep_reward += rewards[i]
+                if env.movement_mode == "rl":
+                    controller.give_move_reward(i, rewards[i], next_obs_list[i])
 
             # packet lifecycle each step
             env.transmit()
             env.process_in_flight()
-            env.process_received(controller)
-            env.check_timeouts(controller)
+            # env.process_received(controller)
+            # env.check_timeouts(controller)
+            env.process_received(routing_controller)
+            env.check_timeouts(routing_controller)
 
             # resend when no packets are active
             if not env.in_flight and not any(env.send_queues):
-                env.send_packet(env._src_idx, env._dst_idx, controller)
+                #env.send_packet(env._src_idx, env._dst_idx, controller)
+                env.send_packet(env._src_idx, env._dst_idx, routing_controller)
 
             obs_list = next_obs_list
 
             if truncated:
                 break
 
-        controller.decay_epsilon()
+        if env.movement_mode == "rl" or env.routing_mode == "rl":
+            controller.decay_epsilon()
         reward_history.append(ep_reward)
 
         if env.total_delivered > 0:
@@ -862,7 +1043,7 @@ if __name__ == "__main__":
         })
         _csv_file.flush()
 
-        if (episode + 1) % 100 == 0:
+        if (episode + 1) % 1 == 0:
             avg_reward = np.mean(reward_history[-100:])
             success_rate = total_successes / (episode + 1)
             total = env.total_delivered + env.total_dropped
@@ -889,15 +1070,21 @@ if __name__ == "__main__":
         "final_epsilon":       round(controller.epsilon, 5),
         "mean_ep_reward":      round(float(np.mean(reward_history)), 4),
     }
-    with open(f"Logs/summary_v{version}.json", "w") as _f:
+    # with open(f"Logs/summary_v{run_name}.json", "w") as _f:
+    with open(summary_path, "w") as _f:
         json.dump(_summary, _f, indent=2)
     print(f"Metrics saved. Summary: {_summary}") 
 
 
     def visualize_episode(env, controller):
         obs_list, _ = env.reset()
-        env.send_packet(env._src_idx, env._dst_idx, controller)
+        movement_controller = controller if env.movement_mode == "rl" else None
+        routing_controller = controller if env.routing_mode == "rl" else None
+
+        old_epsilon = controller.epsilon
         controller.epsilon = 0.0
+
+        env.send_packet(env._src_idx, env._dst_idx, routing_controller)
 
         rec_positions = []   # list of (num_agents, 2) arrays
         rec_links     = []   # list of edge-lists  [(i,j), ...]
@@ -928,22 +1115,26 @@ if __name__ == "__main__":
                 f"Dropped: {env.total_dropped}"
             )
 
-            actions = [controller.pick_move(i, obs_list[i]) for i in range(env.num_agents)]
+            # actions = env.select_movement_actions(obs_list, controller)
+            actions = env.select_movement_actions(obs_list, movement_controller)
             next_obs_list, _, _, truncated, _ = env.step(actions)
 
             env.transmit()
             env.process_in_flight()
-            env.process_received(controller)
-            env.check_timeouts(controller)
+            # env.process_received(controller)
+            # env.check_timeouts(controller)
+            env.process_received(routing_controller)
+            env.check_timeouts(routing_controller)
 
             if not env.in_flight and not any(env.send_queues):
-                env.send_packet(env._src_idx, env._dst_idx, controller)
+                #env.send_packet(env._src_idx, env._dst_idx, controller)
+                env.send_packet(env._src_idx, env._dst_idx, routing_controller)
 
             obs_list = next_obs_list
             if truncated:
                 break
 
-        replay_path = f"Logs/replay_v{version}.npz"
+        # replay_path = f"Logs/replay_v{run_name}.npz"
         np.savez(
             replay_path,
             obstacle_mask  = env._obstacle_mask,
@@ -958,5 +1149,6 @@ if __name__ == "__main__":
         )
         print(f"Replay saved → {replay_path}  ({len(rec_positions)} steps)")
         print("Run  python visualise.py  to watch the episode.")
+        controller.epsilon = old_epsilon
 
     visualize_episode(env, controller)

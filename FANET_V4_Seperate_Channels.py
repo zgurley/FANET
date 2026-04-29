@@ -336,13 +336,19 @@ class GridWorldEnv(gym.Env):
 
         rewards = [0.0] * self.num_agents
 
+<<<<<<< HEAD
 
+=======
+>>>>>>> 36a429312447f10b0765e64750eed3eea45fc751
         if self.is_connected():
             for j in range(self.num_agents):
                 if j != self._src_idx and j != self._dst_idx:
                     rewards[j] += 2.0
 
+<<<<<<< HEAD
 
+=======
+>>>>>>> 36a429312447f10b0765e64750eed3eea45fc751
         self._prev_locations = [loc.copy() for loc in self._agent_locations]
 
         for i, action in enumerate(actions):
@@ -408,7 +414,10 @@ class GridWorldEnv(gym.Env):
             if relay_neighbors:
                 # baseline connectivity reward (scaled back from 0.3 * N)
                 rewards[i] += 0.2 * len(relay_neighbors)
+<<<<<<< HEAD
 
+=======
+>>>>>>> 36a429312447f10b0765e64750eed3eea45fc751
             if not connected_to_src and not connected_to_dst:
                 rewards[i] -= 0.3
         self.current_step += 1
@@ -641,7 +650,8 @@ def load_checkpoint(policy_net, target_net, optimizer, path, device):
 
     checkpoint = torch.load(
         os.path.join("SavePoints", path),
-        map_location=device
+        map_location=device,
+        weights_only=False
     )
 
     policy_net.load_state_dict(checkpoint["policy_state_dict"])
@@ -662,9 +672,13 @@ class CombinedController:
     def __init__(self, policy_net, target_net, optimizer,
                  move_buffer, route_buffer,
                  epsilon, device,
-                 src_idx, dst_idx,
+                 _src_idx, _dst_idx,
                  gamma=0.99, batch_size=64,
+<<<<<<< HEAD
                  epsilon_min=0.05, epsilon_decay=0.9995,
+=======
+                 epsilon_min=0.5, epsilon_decay=0.9995,
+>>>>>>> 36a429312447f10b0765e64750eed3eea45fc751
                  target_update=10):
 
         self.policy = policy_net
@@ -680,8 +694,8 @@ class CombinedController:
         self.epsilon_decay = epsilon_decay
         self.target_update = target_update
         self.steps = 0
-        self.src_idx = src_idx
-        self.dst_idx = dst_idx
+        self._src_idx = _src_idx
+        self._dst_idx = _dst_idx
 
         self.move_last  = {}
         self.route_last = {}
@@ -811,7 +825,7 @@ target_update = 200
 start_episode = 0
 reward_history = []
 
-version = 4
+version = 5
 save_path = f"gridworld_multi_dqn{version}.pth"
 
 # Ensure SavePoints folder exists
@@ -843,11 +857,11 @@ controller = CombinedController(
     gamma = gamma, batch_size = batch_size,
     epsilon_min = epsilon_min, epsilon_decay = epsilon_decay,
     target_update = target_update,
-    src_idx = env._src_idx,
-    dst_idx = env._dst_idx,
+    _src_idx = 0,
+    _dst_idx = 1,
 )
 
-episodes = 1000
+episodes = 3500
 
 if __name__ == "__main__":
 

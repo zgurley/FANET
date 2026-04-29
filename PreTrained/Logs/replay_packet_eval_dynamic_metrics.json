@@ -1,0 +1,47 @@
+[
+  {
+    "episode": 1,
+    "delivered": 5,
+    "dropped": 22,
+    "sent": 11,
+    "psr": 0.1852,
+    "avg_rtt": 12.8,
+    "chain_pct": 0.92
+  },
+  {
+    "episode": 2,
+    "delivered": 6,
+    "dropped": 18,
+    "sent": 11,
+    "psr": 0.25,
+    "avg_rtt": 6.83,
+    "chain_pct": 0.77
+  },
+  {
+    "episode": 3,
+    "delivered": 5,
+    "dropped": 18,
+    "sent": 11,
+    "psr": 0.2174,
+    "avg_rtt": 9.0,
+    "chain_pct": 0.93
+  },
+  {
+    "episode": 4,
+    "delivered": 9,
+    "dropped": 17,
+    "sent": 13,
+    "psr": 0.3462,
+    "avg_rtt": 10.0,
+    "chain_pct": 0.53
+  },
+  {
+    "episode": 5,
+    "delivered": 5,
+    "dropped": 26,
+    "sent": 20,
+    "psr": 0.1613,
+    "avg_rtt": 10.0,
+    "chain_pct": 0.85
+  }
+]

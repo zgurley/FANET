@@ -1,0 +1,7 @@
+{
+  "total_episodes": 1000,
+  "total_successes": 236,
+  "overall_success_rate": 0.236,
+  "final_epsilon": 0.36779,
+  "mean_ep_reward": 700.5862
+}

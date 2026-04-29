@@ -6,8 +6,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-CSV_PATH = "Logs/metrics_V4_TEST.csv"
-OUTPUT_DIR = Path("Plots/Test")
+<<<<<<< HEAD
+CSV_PATH = "Logs/metrics_V1.csv"
+OUTPUT_DIR = Path("Plots/V1")
+=======
+CSV_PATH = "Logs/metrics_V10.csv"
+OUTPUT_DIR = Path("Plots/10")
+>>>>>>> 36a429312447f10b0765e64750eed3eea45fc751
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 STYLE_BG      = "#0d1117"
